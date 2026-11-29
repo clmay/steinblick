@@ -3,6 +3,19 @@ defmodule Steinblick.Sources.BierStein do
   Reads the tap list at https://thebierstein.com/draft-bottles/.
   """
 
+  @url "https://thebierstein.com/draft-bottles/"
+
+  def fetch do
+    req_options =
+      :steinblick
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.get(:req_options, [])
+
+    case Req.get(@url, req_options) do
+      {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
+    end
+  end
+
   def parse(html) do
     html
     |> LazyHTML.from_document()
