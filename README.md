@@ -1,18 +1,48 @@
 # Steinblick
 
-To start your Phoenix server:
+Steinblick keeps a history of what's on tap at bars and bottle shops. It reads
+each venue's public tap list, saves what it finds, and records when beers go on
+and off tap and how full their kegs are.
 
-* Run `mix setup` to install and setup dependencies
-* Start Phoenix endpoint with `mix phx.server` or inside IEx with `iex -S mix phx.server`
+The first venue is [The Bier Stein](https://thebierstein.com/) in Eugene, Oregon.
 
-Now you can visit [`localhost:4000`](http://localhost:4000) from your browser.
+## For site operators
 
-Ready to run in production? Please [check our deployment guides](https://phoenix.hexdocs.pm/deployment.html).
+Steinblick identifies itself with this user agent:
 
-## Learn more
+    steinblick/<version> (+https://github.com/clmay/steinblick)
 
-* Official website: https://www.phoenixframework.org/
-* Guides: https://phoenix.hexdocs.pm/overview.html
-* Docs: https://phoenix.hexdocs.pm
-* Forum: https://elixirforum.com/c/phoenix-forum
-* Source: https://github.com/phoenixframework/phoenix
+Steinblick follows every site's `robots.txt`: it skips pages a site disallows
+and never fetches more often than the site's `Crawl-delay` allows. Right now it
+only fetches when someone runs it by hand, and it won't fetch on a schedule
+until reading `robots.txt` is built. If you'd like it to slow down or stop,
+please [open an issue](https://github.com/clmay/steinblick/issues).
+
+## Status
+
+Works now:
+
+- Reading The Bier Stein's tap list page: tap number, brewery, beer, origin,
+  style, ABV, fill percentage, and prices by size
+- Fetching that page, with the user agent above
+
+Not built yet:
+
+- Reading and following each site's `robots.txt`
+- Polling on a schedule
+- Saving snapshots to the database
+- Tap history (on and off tap) and fill-level history
+- An API and apps
+- Other venues
+
+## Development
+
+Tool versions are pinned in `mise.toml`.
+
+    mise install
+    mix setup
+    mix test
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
+checked by [Cocogitto](https://docs.cocogitto.io/). Run `cog install-hook` once
+after cloning.
