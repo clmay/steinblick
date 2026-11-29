@@ -63,5 +63,18 @@ defmodule Steinblick.Sources.BierSteinTest do
 
       assert BierStein.fetch() == {:error, {:status, 404}}
     end
+
+    test "identifies itself with a user agent" do
+      Req.Test.stub(BierStein, fn conn ->
+        assert Plug.Conn.get_req_header(conn, "user-agent") ==
+                 [
+                   "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
+                 ]
+
+        Plug.Conn.send_resp(conn, 200, "")
+      end)
+
+      BierStein.fetch()
+    end
   end
 end

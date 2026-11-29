@@ -4,12 +4,14 @@ defmodule Steinblick.Sources.BierStein do
   """
 
   @url "https://thebierstein.com/draft-bottles/"
+  @user_agent "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
 
   def fetch do
     req_options =
       :steinblick
       |> Application.get_env(__MODULE__, [])
       |> Keyword.get(:req_options, [])
+      |> Keyword.put(:user_agent, @user_agent)
 
     case Req.get(@url, req_options) do
       {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
