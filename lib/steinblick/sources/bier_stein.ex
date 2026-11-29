@@ -13,6 +13,7 @@ defmodule Steinblick.Sources.BierStein do
 
     case Req.get(@url, req_options) do
       {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
+      {:ok, %Req.Response{status: status}} -> {:error, {:status, status}}
     end
   end
 

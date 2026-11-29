@@ -57,5 +57,11 @@ defmodule Steinblick.Sources.BierSteinTest do
 
       assert BierStein.fetch() == {:ok, "<html>taps</html>"}
     end
+
+    test "returns the status as an error on a non-200 response" do
+      Req.Test.stub(BierStein, &Plug.Conn.send_resp(&1, 404, "Not Found"))
+
+      assert BierStein.fetch() == {:error, {:status, 404}}
+    end
   end
 end
