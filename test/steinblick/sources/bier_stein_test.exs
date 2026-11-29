@@ -50,4 +50,12 @@ defmodule Steinblick.Sources.BierSteinTest do
              ]
     end
   end
+
+  describe "fetch/0" do
+    test "returns the page HTML on a 200 response" do
+      Req.Test.stub(BierStein, &Plug.Conn.send_resp(&1, 200, "<html>taps</html>"))
+
+      assert BierStein.fetch() == {:ok, "<html>taps</html>"}
+    end
+  end
 end
