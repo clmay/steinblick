@@ -64,6 +64,18 @@ defmodule Steinblick.Sources.BierSteinTest do
       assert BierStein.fetch() == {:error, {:status, 404}}
     end
 
+    test "makes a single request, without retrying, on a server error" do
+      Req.Test.expect(BierStein, &Plug.Conn.send_resp(&1, 503, "Service Unavailable"))
+
+      assert BierStein.fetch() == {:error, {:status, 503}}
+    end
+
+    test "returns the error when no response arrives" do
+      Req.Test.stub(BierStein, &Req.Test.transport_error(&1, :econnrefused))
+
+      assert BierStein.fetch() == {:error, %Req.TransportError{reason: :econnrefused}}
+    end
+
     test "identifies itself with a user agent" do
       Req.Test.stub(BierStein, fn conn ->
         assert Plug.Conn.get_req_header(conn, "user-agent") ==

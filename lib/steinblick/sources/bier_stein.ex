@@ -11,11 +11,13 @@ defmodule Steinblick.Sources.BierStein do
       :steinblick
       |> Application.get_env(__MODULE__, [])
       |> Keyword.get(:req_options, [])
+      |> Keyword.put(:retry, false)
       |> Keyword.put(:user_agent, @user_agent)
 
     case Req.get(@url, req_options) do
       {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
       {:ok, %Req.Response{status: status}} -> {:error, {:status, status}}
+      {:error, exception} -> {:error, exception}
     end
   end
 
