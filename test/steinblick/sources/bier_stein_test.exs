@@ -49,6 +49,28 @@ defmodule Steinblick.Sources.BierSteinTest do
                %{price_cents: 600, size: "16oz To Go"}
              ]
     end
+
+    test "gives every tap the same keys, each with a value of the right type", %{taps: taps} do
+      for tap <- taps do
+        assert tap |> Map.keys() |> Enum.sort() ==
+                 [:abv, :beer, :brewery, :description, :fill_percent, :number, :origin, :prices]
+
+        assert is_float(tap.abv) or is_nil(tap.abv)
+        assert tap.beer =~ ~r/\S/
+        assert tap.brewery =~ ~r/\S/
+        assert tap.description =~ ~r/\S/
+        assert tap.fill_percent in 0..100
+        assert is_integer(tap.number) and tap.number > 0
+        assert is_nil(tap.origin) or tap.origin =~ ~r/\S/
+        assert tap.prices != []
+
+        for price <- tap.prices do
+          assert price |> Map.keys() |> Enum.sort() == [:price_cents, :size]
+          assert is_integer(price.price_cents) and price.price_cents > 0
+          assert price.size =~ ~r/\S/
+        end
+      end
+    end
   end
 
   describe "fetch/0" do
