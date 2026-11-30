@@ -6,6 +6,13 @@ defmodule Steinblick.Sources.BierStein do
   @url "https://thebierstein.com/draft-bottles/"
   @user_agent "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
 
+  @doc """
+  Fetches the tap page once, without retrying, and returns its HTML.
+
+  Returns `{:error, {:status, status}}` for any response other than 200, and
+  `{:error, exception}` when no response arrives.
+  """
+  @spec fetch() :: {:ok, String.t()} | {:error, {:status, pos_integer()} | Exception.t()}
   def fetch do
     req_options =
       :steinblick
@@ -21,6 +28,17 @@ defmodule Steinblick.Sources.BierStein do
     end
   end
 
+  @doc """
+  Parses the tap page's HTML into one map per tap, in page order.
+
+  Each map has `:abv` (float or nil), `:beer`, `:brewery`, `:description`,
+  `:fill_percent` (integer), `:number` (integer), `:origin` (nil if blank) and
+  `:prices` (a list of `%{price_cents: integer, size: string}`).
+
+  Raises if a tap isn't laid out as expected. Returns `[]` if the page has no
+  taps at all.
+  """
+  @spec parse(String.t()) :: [map()]
   def parse(html) do
     html
     |> LazyHTML.from_document()

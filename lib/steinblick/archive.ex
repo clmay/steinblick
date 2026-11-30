@@ -9,6 +9,14 @@ defmodule Steinblick.Archive do
   alias Steinblick.Archive.{Check, Snapshot}
   alias Steinblick.Repo
 
+  @doc """
+  Records a poll of `source` that failed, keeping `error` as readable text.
+
+  Pass the page's `html` when one arrived but couldn't be used, such as a
+  page that wouldn't parse; it's kept gzipped so the failure can be studied.
+  """
+  @spec record_failure(String.t(), term(), String.t() | nil) ::
+          {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
   def record_failure(source, error, html \\ nil) do
     Repo.insert(%Check{
       error: inspect(error),
@@ -18,6 +26,14 @@ defmodule Steinblick.Archive do
     })
   end
 
+  @doc """
+  Records a poll of `source` that fetched and parsed the page.
+
+  Saves a new snapshot only when `taps` differ from the source's latest one;
+  either way, the check points at the snapshot that matches.
+  """
+  @spec record_success(String.t(), String.t(), [map()]) ::
+          {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
   def record_success(source, html, taps) do
     taps_sha256 = hash(taps)
 

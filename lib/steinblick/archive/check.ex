@@ -1,4 +1,11 @@
 defmodule Steinblick.Archive.Check do
+  @moduledoc """
+  One poll of a source, whatever happened. `:changed` and `:unchanged` point
+  at the snapshot that matched the page; `:error` has no snapshot and keeps
+  the reason the poll failed in `error`, and the page in `html_gz` (gzipped)
+  when one arrived but couldn't be used.
+  """
+
   use Ecto.Schema
 
   alias Steinblick.Archive.Snapshot
