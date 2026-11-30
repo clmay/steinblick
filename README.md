@@ -43,3 +43,15 @@ Tool versions are pinned in `mise.toml`.
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
 checked by [Cocogitto](https://docs.cocogitto.io/). Run `cog install-hook` once
 after cloning.
+
+## License
+
+Copyright © 2026 Chase May
+
+Steinblick's code is free software under the
+[GNU Affero General Public License](LICENSE), version 3 or (at your option) any
+later version. If you run a modified version as a network service, the license
+asks you to offer its source to that service's users.
+
+The tap lists Steinblick collects belong to the venues that publish them. This
+license covers the code only, not that data.
