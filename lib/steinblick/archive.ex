@@ -12,7 +12,7 @@ defmodule Steinblick.Archive do
   @doc """
   Records a poll of `source` that failed, keeping `error` as readable text.
   """
-  @spec record_failure(String.t(), term()) :: {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
+  @spec record_failure(String.t(), term()) :: {:ok, Check.t()} | {:error, Ecto.Changeset.t()}
   def record_failure(source, error) do
     Repo.insert(%Check{error: inspect(error), result: :error, source: source})
   end
@@ -24,7 +24,7 @@ defmodule Steinblick.Archive do
   either way, the check points at the snapshot that matches.
   """
   @spec record_success(String.t(), String.t(), [map()]) ::
-          {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
+          {:ok, Check.t()} | {:error, Ecto.Changeset.t()}
   def record_success(source, html, taps) do
     taps_sha256 = hash(taps)
 
