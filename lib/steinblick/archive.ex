@@ -16,7 +16,7 @@ defmodule Steinblick.Archive do
   page that wouldn't parse; it's kept gzipped so the failure can be studied.
   """
   @spec record_failure(String.t(), term(), String.t() | nil) ::
-          {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
+          {:ok, Check.t()} | {:error, Ecto.Changeset.t()}
   def record_failure(source, error, html \\ nil) do
     Repo.insert(%Check{
       error: inspect(error),
@@ -33,7 +33,7 @@ defmodule Steinblick.Archive do
   either way, the check points at the snapshot that matches.
   """
   @spec record_success(String.t(), String.t(), [map()]) ::
-          {:ok, %Check{}} | {:error, Ecto.Changeset.t()}
+          {:ok, Check.t()} | {:error, Ecto.Changeset.t()}
   def record_success(source, html, taps) do
     taps_sha256 = hash(taps)
 

@@ -10,6 +10,8 @@ defmodule Steinblick.Archive.Check do
 
   alias Steinblick.Archive.Snapshot
 
+  @type t() :: %__MODULE__{}
+
   schema "checks" do
     field :error, :string
     field :html_gz, :binary
