@@ -98,7 +98,14 @@ defmodule Steinblick.MixProject do
         "esbuild steinblick --minify",
         "phx.digest"
       ],
-      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
+      precommit: [
+        "compile --warnings-as-errors",
+        "deps.unlock --unused",
+        "format",
+        "credo --strict",
+        "sobelow --skip --exit",
+        "test"
+      ]
     ]
   end
 end
