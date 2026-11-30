@@ -1,6 +1,8 @@
 defmodule SteinblickWeb.Router do
   use SteinblickWeb, :router
 
+  # No Content-Security-Policy yet: it must allow the root layout's inline theme script
+  # sobelow_skip ["Config.CSP"]
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session

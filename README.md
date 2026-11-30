@@ -30,6 +30,7 @@ please [open an issue](https://github.com/clmay/steinblick/issues).
 - [ ] Tap history (on and off tap) and fill-level history
 - [ ] An API and apps
 - [ ] Other venues
+- [ ] A landing page website with CSP
 
 ## Development
 
