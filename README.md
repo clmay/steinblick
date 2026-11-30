@@ -20,20 +20,16 @@ please [open an issue](https://github.com/clmay/steinblick/issues).
 
 ## Status
 
-Works now:
-
-- Reading The Bier Stein's tap list page: tap number, brewery, beer, origin,
+- [x] Reading The Bier Stein's tap list page: tap number, brewery, beer, origin,
   style, ABV, fill percentage, and prices by size
-- Fetching that page, with the user agent above
-
-Not built yet:
-
-- Reading and following each site's `robots.txt`
-- Polling on a schedule
-- Saving snapshots to the database
-- Tap history (on and off tap) and fill-level history
-- An API and apps
-- Other venues
+- [x] Fetching that page, with the user agent above
+- [x] Saving each check to the database, with a snapshot of the page and its
+  taps whenever the taps change
+- [ ] Reading and following each site's `robots.txt`
+- [ ] Polling on a schedule
+- [ ] Tap history (on and off tap) and fill-level history
+- [ ] An API and apps
+- [ ] Other venues
 
 ## Development
 
