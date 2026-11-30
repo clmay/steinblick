@@ -75,6 +75,7 @@ defmodule Steinblick.MixProject do
       {:bandit, "~> 1.5"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
+      {:robots_txt, "~> 0.1.0"},
       {:sobelow, "~> 0.19.0", only: [:dev, :test], runtime: false}
     ]
   end
