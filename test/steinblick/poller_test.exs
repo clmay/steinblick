@@ -75,14 +75,14 @@ defmodule Steinblick.PollerTest do
     test "archives the taps it finds and waits the crawl delay" do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
 
-      assert {120_000, _state} = Poller.poll(Poller.new(TestSource))
+      assert {120_000, _state} = Poller.poll(robots_fetched(TestSource))
       assert %Check{result: :changed, source: "test"} = last_check()
     end
 
     test "records a page with no taps as a failure, keeping the page" do
       serve(page: "")
 
-      Poller.poll(Poller.new(TestSource))
+      Poller.poll(robots_fetched(TestSource))
 
       assert %Check{result: :error, error: ":no_taps", html_gz: html_gz} = last_check()
       assert :zlib.gunzip(html_gz) == ""
@@ -91,7 +91,7 @@ defmodule Steinblick.PollerTest do
     test "records a page that won't parse as a failure, keeping the page" do
       serve(page: "<p>garbled</p>")
 
-      Poller.poll(Poller.new(TestSource))
+      Poller.poll(robots_fetched(TestSource))
 
       assert %Check{result: :error, error: error, html_gz: html_gz} = last_check()
       assert error =~ "unexpected layout"
@@ -101,20 +101,20 @@ defmodule Steinblick.PollerTest do
     test "records an error status and waits as long as the server asks" do
       serve(page: {503, "300"})
 
-      assert {300_000, _state} = Poller.poll(Poller.new(TestSource))
+      assert {300_000, _state} = Poller.poll(robots_fetched(TestSource))
       assert %Check{result: :error, error: "{:status, 503, 300}"} = last_check()
     end
 
     test "never waits less than the crawl delay, whatever the server asks" do
       serve(page: {503, "5"})
 
-      assert {60_000, _state} = Poller.poll(Poller.new(TestSource))
+      assert {60_000, _state} = Poller.poll(robots_fetched(TestSource))
     end
 
     test "records a disallowed page without fetching it" do
       serve(robots: "User-agent: *\nDisallow: /taps\n", page: :forbidden)
 
-      assert {60_000, _state} = Poller.poll(Poller.new(TestSource))
+      assert {60_000, _state} = Poller.poll(robots_fetched(TestSource))
       assert %Check{result: :error, error: ":disallowed"} = last_check()
     end
 
@@ -126,23 +126,31 @@ defmodule Steinblick.PollerTest do
       assert state.robots == nil
     end
 
+    test "fetches robots.txt on its own, then waits the crawl delay before the page" do
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: :forbidden)
+
+      assert {120_000, _state} = Poller.poll(Poller.new(TestSource))
+      assert Repo.aggregate(Check, :count) == 0
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
+      assert wait_ms in 119_000..120_000
+    end
+
     test "reuses robots.txt for a day" do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
-      {_delay, state} = Poller.poll(Poller.new(TestSource))
+      state = robots_fetched(TestSource)
 
-      free_slot()
       serve(robots: :forbidden, page: "<p>pils</p>")
 
       assert {120_000, _state} = Poller.poll(state)
+      assert %Check{result: :changed} = last_check()
     end
 
-    test "fetches robots.txt again once it's a day old" do
+    test "fetches robots.txt again, and only that, once it's a day old" do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
-      {_delay, state} = Poller.poll(Poller.new(TestSource))
+      state = robots_fetched(TestSource)
       stale = %{state | robots_fetched_at: state.robots_fetched_at - @day_ms}
 
-      free_slot()
-      serve(robots: "User-agent: *\nCrawl-delay: 300\n", page: "<p>pils</p>")
+      serve(robots: "User-agent: *\nCrawl-delay: 300\n", page: :forbidden)
 
       assert {300_000, _state} = Poller.poll(stale)
     end
@@ -161,7 +169,7 @@ defmodule Steinblick.PollerTest do
     test "holds the site's slot for the crawl delay" do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
 
-      Poller.poll(Poller.new(TestSource))
+      Poller.poll(robots_fetched(TestSource))
 
       assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
       assert wait_ms in 119_000..120_000
@@ -170,22 +178,19 @@ defmodule Steinblick.PollerTest do
     test "holds the site's slot for as long as the server asks" do
       serve(page: {503, "300"})
 
-      Poller.poll(Poller.new(TestSource))
+      Poller.poll(robots_fetched(TestSource))
 
       assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
       assert wait_ms in 299_000..300_000
     end
 
     test "holds the site's slot for its crawl delay even if the poll then crashes" do
-      Req.Test.stub(HTTP, fn
-        %{request_path: "/robots.txt"} = conn ->
-          Plug.Conn.send_resp(conn, 200, "User-agent: *\nCrawl-delay: 120\n")
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
 
-        _conn ->
-          raise "crashed while fetching the tap page"
-      end)
+      Req.Test.stub(HTTP, fn _conn -> raise "crashed while fetching the tap page" end)
 
-      assert_raise RuntimeError, fn -> Poller.poll(Poller.new(TestSource)) end
+      assert_raise RuntimeError, fn -> Poller.poll(state) end
 
       assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
       assert wait_ms in 119_000..120_000
@@ -225,7 +230,12 @@ defmodule Steinblick.PollerTest do
     test "polls every minute while the venue is open" do
       serve(page: "<p>pils</p>")
 
-      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 15:00:00Z])
+      assert {60_000, _state} =
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 15:00:00Z]),
+                 ~U[2026-11-30 15:00:00Z]
+               )
+
       assert %Check{result: :changed, source: "hours_test"} = last_check()
     end
 
@@ -233,7 +243,10 @@ defmodule Steinblick.PollerTest do
       serve(page: "<p>pils</p>")
 
       assert {600_000, _state} =
-               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:00:00Z])
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 11:00:00Z]),
+                 ~U[2026-11-30 11:00:00Z]
+               )
 
       assert %Check{result: :changed} = last_check()
     end
@@ -242,34 +255,59 @@ defmodule Steinblick.PollerTest do
       serve(page: "<p>pils</p>")
 
       assert {300_000, _state} =
-               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:55:00Z])
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 11:55:00Z]),
+                 ~U[2026-11-30 11:55:00Z]
+               )
     end
 
     test "polls every 10 minutes in the hour after closing" do
       serve(page: "<p>pils</p>")
 
       assert {600_000, _state} =
-               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 22:30:00Z])
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 22:30:00Z]),
+                 ~U[2026-11-30 22:30:00Z]
+               )
     end
 
     test "never polls sooner than every minute, even as a margin ends" do
       serve(page: "<p>pils</p>")
 
-      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 23:00:00Z])
+      assert {60_000, _state} =
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 23:00:00Z]),
+                 ~U[2026-11-30 23:00:00Z]
+               )
     end
 
     test "never polls sooner than the crawl delay, even in a margin" do
       serve(robots: "User-agent: *\nCrawl-delay: 900\n", page: "<p>pils</p>")
 
       assert {900_000, _state} =
-               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:55:00Z])
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 11:55:00Z]),
+                 ~U[2026-11-30 11:55:00Z]
+               )
+    end
+
+    test "fetches the page the crawl delay after robots.txt, even in a margin" do
+      serve(page: :forbidden)
+
+      assert {60_000, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:00:00Z])
     end
 
     test "polls at any hour until the venue's hours are known" do
       Repo.delete_all(HoursOfOperation.Listing)
       serve(page: "<p>pils</p>")
 
-      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
+      assert {60_000, _state} =
+               Poller.poll(
+                 robots_fetched(HoursTestSource, ~U[2026-11-30 03:00:00Z]),
+                 ~U[2026-11-30 03:00:00Z]
+               )
+
       assert %Check{result: :changed} = last_check()
     end
   end
@@ -281,7 +319,7 @@ defmodule Steinblick.PollerTest do
     test "reads the hours from the tap list page when none are known" do
       serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
 
-      Poller.poll(Poller.new(HoursTestSource), @now)
+      Poller.poll(robots_fetched(HoursTestSource, @now), @now)
 
       assert {:ok, hours, read_at} = HoursOfOperation.latest("hours_test")
       assert hours[1] == {~T[10:00:00], ~T[20:00:00]}
@@ -292,7 +330,7 @@ defmodule Steinblick.PollerTest do
       :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -23, :hour))
       serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
 
-      Poller.poll(Poller.new(HoursTestSource), @now)
+      Poller.poll(robots_fetched(HoursTestSource, @now), @now)
 
       assert {:ok, @monday_hours, _read_at} = HoursOfOperation.latest("hours_test")
     end
@@ -301,7 +339,7 @@ defmodule Steinblick.PollerTest do
       :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -25, :hour))
       serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
 
-      Poller.poll(Poller.new(HoursTestSource), @now)
+      Poller.poll(robots_fetched(HoursTestSource, @now), @now)
 
       assert {:ok, hours, _read_at} = HoursOfOperation.latest("hours_test")
       assert hours[1] == {~T[10:00:00], ~T[20:00:00]}
@@ -311,7 +349,7 @@ defmodule Steinblick.PollerTest do
       :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -25, :hour))
       serve(page: "<p>pils</p>")
 
-      log = capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, @now), @now) end)
 
       assert log =~ "Can't read hours_test's hours"
       assert {:ok, @monday_hours, _read_at} = HoursOfOperation.latest("hours_test")
@@ -321,7 +359,7 @@ defmodule Steinblick.PollerTest do
       Repo.query!("DROP TABLE hours_of_operation")
       serve(page: "<p>pils</p><p>open 12:00-22:00</p>")
 
-      capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+      capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, @now), @now) end)
 
       assert %Check{result: :changed, source: "hours_test"} = last_check()
     end
@@ -337,7 +375,7 @@ defmodule Steinblick.PollerTest do
     test "logs what each poll found and when the next one is" do
       serve(page: "<p>pils</p>")
 
-      log = capture_log(fn -> Poller.poll(Poller.new(TestSource)) end)
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource)) end)
 
       assert log =~ "Polled test: changed, next poll in 60s"
     end
@@ -345,7 +383,7 @@ defmodule Steinblick.PollerTest do
     test "logs why a poll failed" do
       serve(page: {503, "300"})
 
-      log = capture_log(fn -> Poller.poll(Poller.new(TestSource)) end)
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource)) end)
 
       assert log =~ "Polled test: error {:status, 503, 300}, next poll in 300s"
     end
@@ -378,12 +416,12 @@ defmodule Steinblick.PollerTest do
     setup {Req.Test, :set_req_test_from_context}
 
     test "polls as soon as it starts" do
-      serve(page: "<p>pils</p>")
+      serve(page: :forbidden)
 
       pid = start_supervised!({Poller, TestSource})
-      _ = :sys.get_state(pid)
+      %{poller: poller} = :sys.get_state(pid)
 
-      assert %Check{result: :changed, source: "test"} = last_check()
+      assert poller.robots
     end
 
     test "schedules the next poll after the delay" do
@@ -404,7 +442,7 @@ defmodule Steinblick.PollerTest do
       send(pid, :poll)
       _ = :sys.get_state(pid)
 
-      assert Repo.aggregate(Check, :count) == 2
+      assert %Check{result: :changed, source: "test"} = last_check()
     end
 
     test "refuses a source whose hours are on a page other than its tap list" do
@@ -418,6 +456,15 @@ defmodule Steinblick.PollerTest do
   end
 
   defp free_slot, do: Repo.delete_all(Slot)
+
+  # A poller that has fetched robots.txt (from the stub served), with the
+  # site's slot free again, so its next poll fetches the page.
+  defp robots_fetched(source, now \\ DateTime.utc_now()) do
+    {_delay, state} = Poller.poll(Poller.new(source), now)
+    assert state.robots
+    free_slot()
+    state
+  end
 
   defp last_check, do: Check |> last(:id) |> Repo.one()
 

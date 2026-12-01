@@ -85,18 +85,21 @@ defmodule Steinblick.Poller do
   If the source has hours of operation (see `Steinblick.Schedule`) and the
   venue is closed at `now`, sends nothing and records nothing. Otherwise first
   claims the site's request slot (see `Steinblick.RateLimit`), and sends
-  nothing if the slot is still held or can't be claimed. Then fetches
-  robots.txt if the state has none from the last day, and skips the tap page
-  if robots.txt disallows it or can't be reached. A page with no taps, or one
-  that won't parse, is archived as a failure along with the page.
+  nothing if the slot is still held or can't be claimed. Then sends one
+  request: robots.txt, if the state has none from the last day, or else the
+  tap page, which it skips if robots.txt disallows it. A robots.txt that
+  can't be reached is archived as a failure, and so is a page with no taps,
+  or one that won't parse, along with the page.
 
   Returns how many milliseconds to wait before the next poll, with the new
   state. While the venue is open, that's the crawl delay (at least a minute),
   or longer if the server asked for longer with `Retry-After`. In the hour
   before opening or after closing, it's 10 minutes, but no later than the end
   of that hour, and never sooner than the crawl delay. While closed, it's
-  until the next of those hours begins. The site's slot is held for the crawl
-  delay too, so not even a restart can poll sooner.
+  until the next of those hours begins. After fetching robots.txt alone, it's
+  the crawl delay, whatever the hour, so the page follows as soon as it may.
+  The site's slot is held for the crawl delay too, so not even a restart can
+  poll sooner.
   """
   @spec poll(t(), DateTime.t()) :: {pos_integer(), t()}
   def poll(%__MODULE__{source: source} = state, now \\ DateTime.utc_now()) do
@@ -109,30 +112,35 @@ defmodule Steinblick.Poller do
 
       status ->
         state = %{state | read_hours_at: if(hours_due?(source, known, now), do: now)}
-        {delay, state} = poll_open(state)
-        {after_status(delay, status), %{state | read_hours_at: nil}}
+        {delay, state, outcome} = poll_open(state)
+        {wait_after(outcome, delay, status), %{state | read_hours_at: nil}}
     end
   end
+
+  # A poll that only fetched robots.txt comes back for the page as soon as the
+  # crawl delay allows, whatever the hour.
+  defp wait_after(:robots_fetched, delay, _status), do: delay
+  defp wait_after(_outcome, delay, status), do: after_status(delay, status)
 
   defp poll_open(%__MODULE__{source: source} = state) do
     host = URI.parse(source.taplist_url()).host
 
     case RateLimit.claim(host, claim_delay(state)) do
       :ok ->
-        {delay, state, check} = poll_claimed(state)
+        {delay, state, outcome} = poll_claimed(state)
         hold_slot(host, delay)
-        log_poll(source, check, delay)
-        {delay, state}
+        log_poll(source, outcome, delay)
+        {delay, state, outcome}
 
       {:wait, wait_ms} ->
-        {wait_ms, state}
+        {wait_ms, state, :held}
 
       {:error, exception} ->
         Logger.warning(
           "Not polling #{host}: can't claim its request slot: " <> Exception.message(exception)
         )
 
-        {@floor_ms, state}
+        {@floor_ms, state, :held}
     end
   end
 
@@ -216,15 +224,20 @@ defmodule Steinblick.Poller do
     end
   end
 
+  # Each poll sends one request: robots.txt when it's due, or else the page.
   defp poll_claimed(state) do
-    case with_robots(state) do
-      {:ok, state} ->
-        {delay, check} = poll_page(state)
-        {delay, state, check}
+    if fresh?(state) do
+      {delay, check} = poll_page(state)
+      {delay, state, check}
+    else
+      case fetch_robots(state) do
+        {:ok, state} ->
+          {delay(state.robots), state, :robots_fetched}
 
-      {:error, reason} ->
-        check = record_failure(state.source, {:robots_txt, reason})
-        {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}, check}
+        {:error, reason} ->
+          check = record_failure(state.source, {:robots_txt, reason})
+          {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}, check}
+      end
     end
   end
 
@@ -306,6 +319,10 @@ defmodule Steinblick.Poller do
     check
   end
 
+  defp log_poll(source, :robots_fetched, delay) do
+    Logger.info("Polled #{source.id()}: robots.txt, next poll in #{div(delay, 1000)}s")
+  end
+
   defp log_poll(source, %Archive.Check{result: result, error: error}, delay) do
     found = if error, do: "#{result} #{error}", else: "#{result}"
 
@@ -329,14 +346,10 @@ defmodule Steinblick.Poller do
     end
   end
 
-  defp with_robots(%__MODULE__{} = state) do
-    if fresh?(state) do
-      {:ok, state}
-    else
-      with {:ok, robots} <- Robots.fetch(state.source.taplist_url()) do
-        remember_delay(state.source, robots)
-        {:ok, %{state | robots: robots, robots_fetched_at: now()}}
-      end
+  defp fetch_robots(%__MODULE__{} = state) do
+    with {:ok, robots} <- Robots.fetch(state.source.taplist_url()) do
+      remember_delay(state.source, robots)
+      {:ok, %{state | robots: robots, robots_fetched_at: now()}}
     end
   end
 end
