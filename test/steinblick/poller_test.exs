@@ -128,6 +128,43 @@ defmodule Steinblick.PollerTest do
     end
   end
 
+  describe "start_link/1" do
+    setup {Req.Test, :set_req_test_from_context}
+
+    test "polls as soon as it starts" do
+      serve(page: "<p>pils</p>")
+
+      pid = start_supervised!({Poller, TestSource})
+      _ = :sys.get_state(pid)
+
+      assert %Check{result: :changed, source: "test"} = last_check()
+    end
+
+    test "schedules the next poll after the delay" do
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
+
+      pid = start_supervised!({Poller, TestSource})
+      %{timer: timer} = :sys.get_state(pid)
+
+      assert Process.read_timer(timer) in 119_000..120_000
+    end
+
+    test "polls again when the delay is up" do
+      serve(page: "<p>pils</p>")
+      pid = start_supervised!({Poller, TestSource})
+      _ = :sys.get_state(pid)
+
+      send(pid, :poll)
+      _ = :sys.get_state(pid)
+
+      assert Repo.aggregate(Check, :count) == 2
+    end
+
+    test "can run one poller per source under the same supervisor" do
+      assert Poller.child_spec(TestSource).id != Poller.child_spec(OtherSource).id
+    end
+  end
+
   defp last_check, do: Check |> last(:id) |> Repo.one()
 
   # Answers robots.txt (empty by default) and the tap page. Each is a body,
