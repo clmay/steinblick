@@ -24,6 +24,40 @@ defmodule Steinblick.HTTPTest do
       assert HTTP.get(@url) == {:error, {:status, 503, nil}}
     end
 
+    test "makes a single request, without following a redirect" do
+      Req.Test.expect(HTTP, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "https://www.example.com/taps")
+        |> Plug.Conn.send_resp(301, "")
+      end)
+
+      assert HTTP.get(@url) == {:error, {:status, 301, nil}}
+    end
+
+    test "follows up to as many redirects as asked" do
+      Req.Test.stub(HTTP, fn conn ->
+        case conn.request_path do
+          "/moved" ->
+            Plug.Conn.send_resp(conn, 200, "<p>taps</p>")
+
+          _ ->
+            conn
+            |> Plug.Conn.put_resp_header("location", "/moved")
+            |> Plug.Conn.send_resp(301, "")
+        end
+      end)
+
+      assert HTTP.get(@url, redirects: 5) == {:ok, "<p>taps</p>"}
+    end
+
+    test "fails with too many redirects past that" do
+      Req.Test.stub(HTTP, fn conn ->
+        conn |> Plug.Conn.put_resp_header("location", "/again") |> Plug.Conn.send_resp(301, "")
+      end)
+
+      assert {:error, %Req.TooManyRedirectsError{}} = HTTP.get(@url, redirects: 5)
+    end
+
     test "passes on how many seconds the server asks us to wait" do
       Req.Test.stub(HTTP, &respond_with_retry_after(&1, "120"))
 
