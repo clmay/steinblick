@@ -175,6 +175,30 @@ defmodule Steinblick.PollerTest do
     end
   end
 
+  describe "poll/1 logging" do
+    # Tests log warnings and up; let the poller's info through, just here.
+    setup do
+      Logger.put_module_level(Poller, :info)
+      on_exit(fn -> Logger.delete_module_level(Poller) end)
+    end
+
+    test "logs what each poll found and when the next one is" do
+      serve(page: "<p>pils</p>")
+
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource)) end)
+
+      assert log =~ "Polled test: changed, next poll in 60s"
+    end
+
+    test "logs why a poll failed" do
+      serve(page: {503, "300"})
+
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource)) end)
+
+      assert log =~ "Polled test: error {:status, 503, 300}, next poll in 300s"
+    end
+  end
+
   describe "start_link/1" do
     setup {Req.Test, :set_req_test_from_context}
 
