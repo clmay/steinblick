@@ -8,11 +8,12 @@ defmodule Steinblick.Schedule do
   alias Steinblick.Source
 
   @margin_s 60 * 60
+  @mark_ms 10 * 60 * 1000
 
   @typedoc """
-  Where `now` falls: open, in a margin (with the milliseconds until it ends),
-  or closed (with the milliseconds until the next margin begins, and when the
-  venue next opens, in its local time).
+  Where `now` falls: open, in a margin (with the milliseconds until its next
+  10-minute mark), or closed (with the milliseconds until the next margin
+  begins, and when the venue next opens, in its local time).
   """
   @type status() ::
           :open | {:margin, non_neg_integer()} | {:closed, pos_integer(), DateTime.t()}
@@ -21,7 +22,9 @@ defmodule Steinblick.Schedule do
   Returns where `now` falls for a venue with `hours`, in `time_zone`.
 
   It's open from opening time to closing time, and in a margin from an hour
-  before opening and until an hour after closing, all inclusive. With no hours
+  before opening and until an hour after closing, all inclusive. A margin is
+  marked every 10 minutes from its start (an hour before opening, or closing
+  time), which lands on its end too: opening time, or an hour after closing. With no hours
   known (`nil`), or none listed (`%{}`), it's always open, so the source is
   polled at any hour and its hours can be read again.
   """
@@ -36,8 +39,12 @@ defmodule Steinblick.Schedule do
         :open
 
       window = Enum.find(windows, fn w -> within?(now, w.from, w.to) end) ->
-        margin_end = if before?(now, window.open), do: window.open, else: window.to
-        {:margin, DateTime.diff(margin_end, now, :millisecond)}
+        {start, finish} =
+          if before?(now, window.open),
+            do: {window.from, window.open},
+            else: {window.close, window.to}
+
+        {:margin, until_next_mark(start, finish, now)}
 
       true ->
         next = next_window(windows, now)
@@ -54,6 +61,14 @@ defmodule Steinblick.Schedule do
         date = Date.add(today, offset),
         {:ok, {open, close}} <- [Map.fetch(hours, Date.day_of_week(date))],
         do: window(date, open, close, time_zone)
+  end
+
+  # Marks fall every 10 minutes from the margin's start, and on its end. The
+  # next is the first after `now`, or the end itself once `now` reaches it.
+  defp until_next_mark(start, finish, now) do
+    since_start = DateTime.diff(now, start, :millisecond)
+    next = (div(since_start, @mark_ms) + 1) * @mark_ms - since_start
+    min(next, DateTime.diff(finish, now, :millisecond))
   end
 
   defp next_window(windows, now) do

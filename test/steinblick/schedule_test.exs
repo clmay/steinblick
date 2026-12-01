@@ -17,6 +17,7 @@ defmodule Steinblick.ScheduleTest do
   }
 
   @hour_ms 60 * 60 * 1000
+  @minute_ms 60 * 1000
 
   defp opens(date, time), do: DateTime.new!(date, time, @tz)
 
@@ -40,8 +41,32 @@ defmodule Steinblick.ScheduleTest do
 
     test "is in the margin from exactly an hour before opening, until opening" do
       # Monday 11am and 11:59:59am PST
-      assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:00:00Z]) == {:margin, @hour_ms}
+      assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:00:00Z]) == {:margin, 10 * @minute_ms}
       assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:59:59Z]) == {:margin, 1000}
+    end
+
+    test "in a margin, counts to the next 10-minute mark from the margin's start" do
+      # Monday 11:03:20am PST, next mark 11:10am; 11:10am exactly, next mark 11:20am
+      assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:03:20Z]) ==
+               {:margin, 6 * @minute_ms + 40_000}
+
+      assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:10:00Z]) == {:margin, 10 * @minute_ms}
+    end
+
+    test "counts the marks from opening time, when it isn't on the hour" do
+      # Monday 11:45am PST opening: marks at 10:45, 10:55 … 11:45am
+      quarter_to = %{1 => {~T[11:45:00], ~T[22:00:00]}}
+
+      assert Schedule.status(quarter_to, @tz, ~U[2026-11-30 18:50:00Z]) ==
+               {:margin, 5 * @minute_ms}
+    end
+
+    test "counts the marks after closing from closing time" do
+      # Monday 10:30pm close: 10:42pm PST, next mark 10:50pm
+      half_past = %{1 => {~T[12:00:00], ~T[22:30:00]}}
+
+      assert Schedule.status(half_past, @tz, ~U[2026-12-01 06:42:00Z]) ==
+               {:margin, 8 * @minute_ms}
     end
 
     test "is closed just before that, until the margin begins, saying when it opens" do
@@ -52,7 +77,9 @@ defmodule Steinblick.ScheduleTest do
 
     test "is in the margin after closing, until exactly an hour after" do
       # Monday 10:00:01pm and 11pm PST
-      assert Schedule.status(@hours, @tz, ~U[2026-12-01 06:00:01Z]) == {:margin, @hour_ms - 1000}
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 06:00:01Z]) ==
+               {:margin, 10 * @minute_ms - 1000}
+
       assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:00Z]) == {:margin, 0}
     end
 

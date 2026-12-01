@@ -16,7 +16,6 @@ defmodule Steinblick.Poller do
 
   @agent "steinblick"
   @floor_ms 60_000
-  @margin_interval_ms 10 * 60 * 1000
   @hours_max_age_s 24 * 60 * 60
   @robots_max_age_ms 24 * 60 * 60 * 1000
 
@@ -94,8 +93,8 @@ defmodule Steinblick.Poller do
   Returns how many milliseconds to wait before the next poll, with the new
   state. While the venue is open, that's the crawl delay (at least a minute),
   or longer if the server asked for longer with `Retry-After`. In the hour
-  before opening or after closing, it's 10 minutes, but no later than the end
-  of that hour, and never sooner than the crawl delay. While closed, it's
+  before opening or after closing, it's until that hour's next 10-minute mark
+  (see `Steinblick.Schedule`), but never sooner than that delay. While closed, it's
   until the next of those hours begins. After fetching robots.txt alone, it's
   the crawl delay, whatever the hour, so the page follows as soon as it may.
   The site's slot is held for the crawl delay too, so not even a restart can
@@ -144,12 +143,10 @@ defmodule Steinblick.Poller do
     end
   end
 
-  # In a margin, poll every 10 minutes, but come back when the margin ends (at
-  # opening time, say), and never sooner than the delay the poll asked for.
+  # In a margin, poll on its next 10-minute mark, but never sooner than the
+  # delay the poll asked for.
   defp after_status(delay, :open), do: delay
-
-  defp after_status(delay, {:margin, ms_left}),
-    do: @margin_interval_ms |> min(ms_left) |> max(delay)
+  defp after_status(delay, {:margin, until_mark}), do: max(until_mark, delay)
 
   # A source with hours of operation is polled around the hours it last read;
   # one without, or whose hours aren't known yet, at any hour.
