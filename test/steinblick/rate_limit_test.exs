@@ -64,4 +64,43 @@ defmodule Steinblick.RateLimitTest do
       assert {:error, %Exqlite.Error{}} = RateLimit.defer("example.com", 300_000)
     end
   end
+
+  describe "set_delay/2" do
+    test "holds the next request back for the site's delay" do
+      assert RateLimit.set_delay("example.com", 300_000) == :ok
+
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "makes every later claim hold the slot for at least the site's delay" do
+      :ok = RateLimit.set_delay("example.com", 300_000)
+      expire_slot("example.com")
+
+      assert RateLimit.claim("example.com", 60_000) == :ok
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "lets a claim hold the slot for longer than the site's delay" do
+      :ok = RateLimit.set_delay("example.com", 60_000)
+      expire_slot("example.com")
+
+      assert RateLimit.claim("example.com", 300_000) == :ok
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "returns the error when the database fails" do
+      Repo.query!("DROP TABLE request_slots")
+
+      assert {:error, %Exqlite.Error{}} = RateLimit.set_delay("example.com", 300_000)
+    end
+  end
+
+  defp expire_slot(host) do
+    Slot
+    |> where(host: ^host)
+    |> Repo.update_all(set: [next_at: DateTime.add(DateTime.utc_now(), -1)])
+  end
 end

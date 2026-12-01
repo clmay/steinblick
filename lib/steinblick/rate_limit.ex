@@ -14,7 +14,8 @@ defmodule Steinblick.RateLimit do
 
   @doc """
   Claims the next request to `host`, and holds the one after it back for
-  `delay_ms` milliseconds.
+  `delay_ms` milliseconds, or for the site's own delay (see `set_delay/2`)
+  if that's longer.
 
   Returns `:ok` if a request may be sent now, `{:wait, ms}` if the slot is
   still held, and `{:error, exception}` if the database fails, in which case
@@ -24,7 +25,7 @@ defmodule Steinblick.RateLimit do
           :ok | {:wait, pos_integer()} | {:error, Exception.t()}
   def claim(host, delay_ms) do
     now = DateTime.utc_now()
-    next_at = DateTime.add(now, delay_ms, :millisecond)
+    next_at = DateTime.add(now, max(delay_ms, site_delay_ms(host)), :millisecond)
 
     # One statement, so two claims can never both be granted: it writes the
     # new slot only if the site has none, or the one it has is up.
@@ -60,6 +61,35 @@ defmodule Steinblick.RateLimit do
     :ok
   rescue
     exception -> {:error, exception}
+  end
+
+  @doc """
+  Records the delay `host` asks for between requests, such as the crawl delay
+  in its robots.txt, so that every later claim holds its slot at least that
+  long, even after a restart. Also holds the next request back that long.
+
+  Returns `{:error, exception}` if the database fails.
+  """
+  @spec set_delay(String.t(), non_neg_integer()) :: :ok | {:error, Exception.t()}
+  def set_delay(host, delay_ms) do
+    next_at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+
+    {_count, _rows} =
+      Repo.insert_all(Slot, [%{delay_ms: delay_ms, host: host, next_at: next_at}],
+        conflict_target: :host,
+        on_conflict: [set: [delay_ms: delay_ms]]
+      )
+
+    defer(host, delay_ms)
+  rescue
+    exception -> {:error, exception}
+  end
+
+  defp site_delay_ms(host) do
+    case Slot |> where(host: ^host) |> select([s], s.delay_ms) |> Repo.one() do
+      nil -> 0
+      delay_ms -> delay_ms
+    end
   end
 
   defp wait_ms(host, now) do
