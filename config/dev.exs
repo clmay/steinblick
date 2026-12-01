@@ -52,6 +52,9 @@ config :steinblick, SteinblickWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :steinblick, dev_routes: true
 
+# Label requests from development in the user agent, so sites can tell them apart
+config :steinblick, Steinblick.HTTP, user_agent_label: "dev"
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

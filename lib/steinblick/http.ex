@@ -1,11 +1,13 @@
 defmodule Steinblick.HTTP do
   @moduledoc """
   Makes every request Steinblick sends, so that all of them identify
-  themselves with the same user agent.
+  themselves with the same user agent. Requests from development carry a
+  label in it (see `user_agent/1`), so a site can tell them apart.
   """
 
+  @label Application.compile_env(:steinblick, [__MODULE__, :user_agent_label])
   @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-  @user_agent "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
+  @version Mix.Project.config()[:version]
 
   @doc """
   Fetches `url` once, without retrying, and returns the response body.
@@ -24,7 +26,7 @@ defmodule Steinblick.HTTP do
       |> Application.get_env(__MODULE__, [])
       |> Keyword.get(:req_options, [])
       |> Keyword.put(:retry, false)
-      |> Keyword.put(:user_agent, @user_agent)
+      |> Keyword.put(:user_agent, user_agent(@label))
 
     case Req.get(url, req_options) do
       {:ok, %Req.Response{status: 200, body: body}} ->
@@ -37,6 +39,18 @@ defmodule Steinblick.HTTP do
         {:error, exception}
     end
   end
+
+  @doc """
+  Returns the user agent, with `label` (such as `"dev"`) saying which
+  environment requests come from, or none if `label` is `nil`. The product
+  token, `steinblick`, is the same either way, so a site's robots.txt rules
+  for it always apply.
+  """
+  @spec user_agent(String.t() | nil) :: String.t()
+  def user_agent(nil), do: "steinblick/#{@version} (+https://github.com/clmay/steinblick)"
+
+  def user_agent(label),
+    do: "steinblick/#{@version} (#{label}; +https://github.com/clmay/steinblick)"
 
   # Retry-After is either a number of seconds or an HTTP date (RFC 9110 §10.2.3).
   defp retry_after(response) do
