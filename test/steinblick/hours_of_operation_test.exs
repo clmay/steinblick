@@ -101,12 +101,12 @@ defmodule Steinblick.HoursOfOperationTest do
   end
 
   describe "describe_changes/2" do
-    test "gives each day that changed, as it is and as it was" do
+    test "gives each day that changed, as it was and as it is" do
       before = %{5 => {~T[12:00:00], ~T[23:00:00]}, 6 => {~T[12:00:00], ~T[23:00:00]}}
       now = %{5 => {~T[12:00:00], ~T[00:00:00]}}
 
       assert HoursOfOperation.describe_changes(before, now) ==
-               "Fri 12:00pm–12:00am, was 12:00pm–11:00pm; Sat closed, was 12:00pm–11:00pm"
+               "Fri 12:00pm–11:00pm → 12:00pm–12:00am; Sat 12:00pm–11:00pm → closed"
     end
 
     test "is nil when nothing changed" do

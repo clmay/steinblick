@@ -561,13 +561,13 @@ defmodule Steinblick.Poller do
     news =
       [
         delay(before) != delay(robots) &&
-          "crawl delay changed from #{seconds(delay(before))} to #{seconds(delay(robots))}",
+          "crawl delay #{seconds(delay(before))} → #{seconds(delay(robots))}",
         allowance(url, before) != allowance(url, robots) &&
-          "tap list now #{allowance(url, robots)}"
+          "tap list #{allowance(url, before)} → #{allowance(url, robots)}"
       ]
       |> Enum.filter(& &1)
 
-    if news == [], do: "unchanged", else: Enum.join(news, ", ")
+    if news == [], do: "unchanged", else: Enum.join(news, "; ")
   end
 
   defp allowance(url, robots) do

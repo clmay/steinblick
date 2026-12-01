@@ -554,7 +554,19 @@ defmodule Steinblick.PollerTest do
 
       log = capture_log(fn -> Poller.check(stale(state), day_later()) end)
 
-      assert log =~ "Fetched example.com/robots.txt: crawl delay changed from 60s to 120s;"
+      assert log =~ "Fetched example.com/robots.txt: crawl delay 60s → 120s; next poll"
+    end
+
+    test "logs both a changed crawl delay and the tap list becoming disallowed" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+      serve(robots: "User-agent: *\nCrawl-delay: 120\nDisallow: /taps\n", page: :forbidden)
+
+      log = capture_log(fn -> Poller.check(stale(state), day_later()) end)
+
+      assert log =~
+               "Fetched example.com/robots.txt: crawl delay 60s → 120s; " <>
+                 "tap list allowed → disallowed; next poll"
     end
 
     test "logs the tap list becoming disallowed" do
@@ -564,7 +576,7 @@ defmodule Steinblick.PollerTest do
 
       log = capture_log(fn -> Poller.check(stale(state), day_later()) end)
 
-      assert log =~ "Fetched example.com/robots.txt: tap list now disallowed;"
+      assert log =~ "Fetched example.com/robots.txt: tap list allowed → disallowed; next poll"
     end
 
     test "logs why robots.txt couldn't be fetched" do
@@ -597,7 +609,7 @@ defmodule Steinblick.PollerTest do
       log = capture_log(fn -> Poller.check(state, next) end)
 
       assert log =~
-               ~r/Fetched test's tap list: 1 change; next poll .*\n.*  Tap 1: now <p>lager<\/p>, 100% full; was <p>pils<\/p>/
+               ~r/Fetched test's tap list: 1 change; next poll .*\n.*  Tap 1: <p>pils<\/p> → <p>lager<\/p>, 100% full/
     end
 
     test "logs only that the tap list changed, for a source that can't describe its taps" do
@@ -731,8 +743,8 @@ defmodule Steinblick.PollerTest do
       log = capture_log(fn -> Poller.check(robots_fetched(HoursTestSource), later(60)) end)
 
       assert log =~
-               "Read hours_test's hours: Tue 12:00pm–10:00pm, was closed; " <>
-                 "Wed 12:00pm–10:00pm, was closed;"
+               "Read hours_test's hours: Tue closed → 12:00pm–10:00pm; " <>
+                 "Wed closed → 12:00pm–10:00pm;"
     end
 
     test "logs nothing about the hours when they're unchanged" do
