@@ -277,14 +277,22 @@ defmodule Steinblick.PollerTest do
       assert wait_ms in 599_000..600_000
     end
 
-    test "never polls sooner than every minute, even as a margin ends" do
+    test "polls on the margin's marks from closing time" do
       serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 22:00:00Z]
 
-      assert {60_000, _state} =
-               Poller.poll(
-                 robots_fetched(HoursTestSource, ~U[2026-11-30 23:00:00Z]),
-                 ~U[2026-11-30 23:00:00Z]
-               )
+      assert {wait_ms, _state} = Poller.poll(robots_fetched(HoursTestSource, now), now)
+      assert wait_ms in 599_000..600_000
+    end
+
+    test "polls on the margin's last mark, then waits until the next margin" do
+      serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 23:00:00Z]
+
+      # Until next Monday's margin, 11am
+      assert {wait_ms, _state} = Poller.poll(robots_fetched(HoursTestSource, now), now)
+      assert wait_ms == 156 * @hour_ms
+      assert %Check{result: :changed} = last_check()
     end
 
     test "never polls sooner than the crawl delay, even in a margin" do
@@ -578,6 +586,18 @@ defmodule Steinblick.PollerTest do
       refute log =~ "Read hours_test's hours"
       assert {:ok, _hours, read_at} = HoursOfOperation.latest("hours_test")
       assert DateTime.compare(read_at, @now) == :eq
+    end
+
+    test "logs that the venue is closed after the margin's last mark, and when it'll poll next" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 23:00:00Z]
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, now), now) end)
+
+      assert log =~
+               "Fetched hours_test's tap list: changed; closed until 12:00pm; " <>
+                 "next poll of hours_test at 11:00am (in 156h)"
     end
 
     test "logs that the venue is closed, until when, and when it'll poll next" do
