@@ -12,11 +12,23 @@ Steinblick identifies itself with this user agent:
 
     steinblick/<version> (+https://github.com/clmay/steinblick)
 
-Steinblick follows every site's `robots.txt`: it skips pages a site disallows
-and never fetches more often than the site's `Crawl-delay` allows. Right now it
-only fetches when someone runs it by hand, and it won't fetch on a schedule
-until reading `robots.txt` is built. If you'd like it to slow down or stop,
-please [open an issue](https://github.com/clmay/steinblick/issues).
+Requests sent while Steinblick is being developed say `dev; ` before the link.
+Either way, your `robots.txt` rules for `steinblick` apply.
+
+Steinblick follows every site's `robots.txt`
+([RFC 9309](https://www.rfc-editor.org/rfc/rfc9309)):
+
+- It reads `robots.txt` before it first polls a site, and again at least once a
+  day, and never fetches a page it disallows. If `robots.txt` can't be reached,
+  it fetches nothing else until it can.
+- It polls each site at most once a minute, or less often if the site's
+  `Crawl-delay` asks for longer.
+- It waits as long as a `Retry-After` header asks.
+- It records when it may next contact each site, so restarting or crashing
+  never makes it poll sooner.
+
+If you'd like it to slow down or stop, please
+[open an issue](https://github.com/clmay/steinblick/issues).
 
 ## Status
 
@@ -25,8 +37,8 @@ please [open an issue](https://github.com/clmay/steinblick/issues).
 - [x] Fetching that page, with the user agent above
 - [x] Saving each check to the database, with a snapshot of the page and its
   taps whenever the taps change
-- [ ] Reading and following each site's `robots.txt`
-- [ ] Polling on a schedule
+- [x] Reading and following each site's `robots.txt`
+- [x] Polling on a schedule
 - [ ] Tap history (on and off tap) and fill-level history
 - [ ] An API and apps
 - [ ] Other venues
@@ -39,6 +51,15 @@ Tool versions are pinned in `mise.toml`.
     mise install
     mix setup
     mix test
+
+Steinblick only polls when `POLL=true` is set, and never during tests. To poll
+the real sites while developing:
+
+    POLL=true iex -S mix phx.server
+
+Don't poll locally while the deployed app is polling. Each copy keeps its own
+record of when it may next contact a site, so together they'd poll more often
+than the site allows.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
 checked by [Cocogitto](https://docs.cocogitto.io/). Run `cog install-hook` once
