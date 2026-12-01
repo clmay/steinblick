@@ -250,6 +250,116 @@ defmodule Steinblick.PollerTest do
     end
   end
 
+  describe "check/2 and the tap list's redirects" do
+    setup do
+      serve(page: "<p>pils</p>")
+      %{state: robots_fetched(TestSource)}
+    end
+
+    test "follows a redirect within the site at once, and archives the page it lands on", %{
+      state: state
+    } do
+      serve_urls(%{
+        "https://example.com/taps" => {:redirect, 301, "/draft"},
+        "https://example.com/draft" => "<p>pils</p>"
+      })
+
+      assert {next, _state} = Poller.check(state, later(60))
+      assert same_time?(next, later(120))
+      assert %Check{result: :changed, source: "test"} = last_check()
+    end
+
+    test "after a permanent redirect, asks the new address from then on", %{state: state} do
+      serve_urls(%{
+        "https://example.com/taps" => {:redirect, 308, "/draft"},
+        "https://example.com/draft" => "<p>pils</p>"
+      })
+
+      {next, state} = Poller.check(state, later(60))
+      serve_urls(%{"https://example.com/draft" => "<p>lager</p>"})
+
+      assert {_next, _state} = Poller.check(state, next)
+      assert %Check{result: :changed} = last_check()
+    end
+
+    test "after a temporary redirect, keeps asking the original address", %{state: state} do
+      serve_urls(%{
+        "https://example.com/taps" => {:redirect, 302, "/draft"},
+        "https://example.com/draft" => "<p>pils</p>"
+      })
+
+      {next, state} = Poller.check(state, later(60))
+      serve_urls(%{"https://example.com/taps" => "<p>lager</p>"})
+
+      assert {_next, _state} = Poller.check(state, next)
+      assert %Check{result: :changed} = last_check()
+    end
+
+    test "skips a page a redirect points to that robots.txt disallows, without fetching it" do
+      # A robots.txt of its own, after the one the setup fetched at 3:00pm
+      serve(robots: "User-agent: *\nDisallow: /private\n", page: "<p>pils</p>")
+      state = robots_fetched(TestSource, later(60))
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "/private/taps"}})
+
+      assert {next, _state} = Poller.check(state, later(120))
+      assert same_time?(next, later(180))
+      assert %Check{result: :error, error: ":disallowed"} = last_check()
+    end
+
+    test "on a redirect to another site, fetches that site's robots.txt at once, then the page",
+         %{
+           state: state
+         } do
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "https://example.org/taps"}})
+
+      assert {next, state} = Poller.check(state, later(60))
+      assert same_time?(next, later(60))
+      assert state.robots == nil
+      assert Repo.aggregate(Check, :count) == 0
+
+      serve_urls(%{
+        "https://example.org/robots.txt" => "User-agent: *\nCrawl-delay: 120\n",
+        "https://example.org/taps" => "<p>pils</p>"
+      })
+
+      assert {next, state} = Poller.check(state, next)
+      assert same_time?(next, later(180))
+      assert {_next, _state} = Poller.check(state, next)
+      assert %Check{result: :changed, source: "test"} = last_check()
+    end
+
+    test "holds the first site's slot for its crawl delay after a redirect to another site", %{
+      state: state
+    } do
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "https://example.org/taps"}})
+
+      Poller.check(state, later(60))
+
+      assert RateLimit.claim("example.com", 0, later(119)) == {:wait, 1000}
+      assert RateLimit.claim("example.org", 0, later(60)) == :ok
+    end
+
+    test "fails after more than five redirects in a row, and starts from the original address again",
+         %{state: state} do
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "/taps"}})
+
+      assert {next, state} = Poller.check(state, later(60))
+      assert same_time?(next, later(120))
+      assert %Check{result: :error, error: ":too_many_redirects"} = last_check()
+
+      serve_urls(%{"https://example.com/taps" => "<p>pils</p>"})
+      assert {_next, _state} = Poller.check(state, next)
+      assert %Check{result: :changed} = last_check()
+    end
+
+    test "counts redirects to other sites toward the five", %{state: state} do
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "https://example.org/taps"}})
+
+      assert {_next, _state} = Poller.check(%{state | hops: 5}, later(60))
+      assert %Check{result: :error, error: ":too_many_redirects"} = last_check()
+    end
+  end
+
   describe "check/2 and hours of operation" do
     setup do
       record_hours()
@@ -545,6 +655,55 @@ defmodule Steinblick.PollerTest do
                  "next poll of test at 3:02pm (in 1m)"
     end
 
+    test "logs each redirect it follows" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+
+      serve_urls(%{
+        "https://example.com/taps" => {:redirect, 301, "/draft"},
+        "https://example.com/draft" => "<p>pils</p>"
+      })
+
+      log = capture_log(fn -> Poller.check(state, later(60)) end)
+
+      moved =
+        line_index(
+          log,
+          "test's tap list moved: https://example.com/taps → https://example.com/draft"
+        )
+
+      fetched = line_index(log, "Fetched test's tap list: 1 change;")
+      assert moved < fetched
+    end
+
+    test "logs a move to another site, and that it polls there at once" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+      serve_urls(%{"https://example.com/taps" => {:redirect, 301, "https://example.org/taps"}})
+
+      log = capture_log(fn -> Poller.check(state, later(60)) end)
+
+      assert log =~ "test's tap list moved: https://example.com/taps → https://example.org/taps"
+
+      line =
+        log |> String.split("\n") |> Enum.find(&(&1 =~ "Not polling test: moved to example.org"))
+
+      assert line =~ "Not polling test: moved to example.org; polling new location now"
+      refute line =~ "next poll"
+    end
+
+    test "logs too many redirects" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+      serve_urls(%{"https://example.com/taps" => {:redirect, 302, "/taps"}})
+
+      log = capture_log(fn -> Poller.check(state, later(60)) end)
+
+      assert log =~
+               "Couldn't fetch test's tap list: more than 5 redirects; " <>
+                 "next poll of test at 3:02pm (in 1m)"
+    end
+
     test "logs the next check on its mark, in a margin" do
       record_hours()
       serve(page: "<p>pils</p>")
@@ -718,6 +877,14 @@ defmodule Steinblick.PollerTest do
 
   defp same_time?(a, b), do: DateTime.compare(a, b) == :eq
 
+  # Which line of `log` holds `text`. A line is matched on its own, whatever
+  # colors a terminal adds around it.
+  defp line_index(log, text) do
+    index = log |> String.split("\n") |> Enum.find_index(&(&1 =~ text))
+    assert index, "no line holds #{inspect(text)}"
+    index
+  end
+
   # A poller whose check is due at `due`.
   defp due(source, due), do: %{Poller.new(source) | due: due}
 
@@ -759,7 +926,22 @@ defmodule Steinblick.PollerTest do
     end)
   end
 
+  # Answers each address in `responses`, and fails the test if any other is
+  # requested.
+  defp serve_urls(responses) do
+    Req.Test.stub(HTTP, fn conn ->
+      url = "#{conn.scheme}://#{conn.host}#{conn.request_path}"
+      respond(conn, Map.get(responses, url, :forbidden), url)
+    end)
+  end
+
   defp respond(_conn, :forbidden, what), do: flunk("requested #{what}")
+
+  defp respond(conn, {:redirect, status, location}, _what) do
+    conn
+    |> Plug.Conn.put_resp_header("location", location)
+    |> Plug.Conn.send_resp(status, "")
+  end
 
   defp respond(conn, {status, nil}, _what), do: Plug.Conn.send_resp(conn, status, "")
 

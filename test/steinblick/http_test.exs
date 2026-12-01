@@ -30,14 +30,45 @@ defmodule Steinblick.HTTPTest do
       assert HTTP.get(@url) == {:error, {:status, 503, nil}}
     end
 
-    test "makes a single request, without following a redirect" do
+    test "makes a single request, and returns where a redirect points, without following it" do
       Req.Test.expect(HTTP, fn conn ->
         conn
         |> Plug.Conn.put_resp_header("location", "https://www.example.com/taps")
         |> Plug.Conn.send_resp(301, "")
       end)
 
-      assert HTTP.get(@url) == {:error, {:status, 301, nil}}
+      assert HTTP.get(@url) == {:redirect, 301, "https://www.example.com/taps"}
+    end
+
+    test "returns every redirect status, with the address resolved against the page's" do
+      for status <- [301, 302, 303, 307, 308] do
+        Req.Test.stub(HTTP, fn conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "../draft")
+          |> Plug.Conn.send_resp(status, "")
+        end)
+
+        assert HTTP.get("https://example.com/menu/taps") ==
+                 {:redirect, status, "https://example.com/draft"}
+      end
+    end
+
+    test "returns a redirect status with no Location as an error" do
+      Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 302, ""))
+
+      assert HTTP.get(@url) == {:error, {:status, 302, nil}}
+    end
+
+    test "returns any other 3xx as an error, Location or not" do
+      for status <- [300, 304, 305] do
+        Req.Test.stub(HTTP, fn conn ->
+          conn
+          |> Plug.Conn.put_resp_header("location", "/draft")
+          |> Plug.Conn.send_resp(status, "")
+        end)
+
+        assert HTTP.get(@url) == {:error, {:status, status, nil}}
+      end
     end
 
     test "follows up to as many redirects as asked" do

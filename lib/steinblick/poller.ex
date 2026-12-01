@@ -22,17 +22,25 @@ defmodule Steinblick.Poller do
   @hours_max_age_s 24 * 60 * 60
   @robots_max_age_s 24 * 60 * 60
   @mark_ms 10 * 60 * 1000
+  @max_redirects 5
+  @permanent_redirects [301, 308]
 
   # `due` is the scheduled time of the check the poller is on, and `period`
-  # the part of the venue's day last announced in the log.
-  defstruct [:due, :period, :robots, :robots_fetched_at, :source]
+  # the part of the venue's day last announced in the log. `url` is where the
+  # tap list was last redirected to (`nil` for the source's own address),
+  # `hops` how many redirects in a row led there, and `keep` whether every one
+  # of them was permanent, so the address is kept once the check is done.
+  defstruct [:due, :keep, :period, :robots, :robots_fetched_at, :source, :url, hops: 0]
 
   @type t() :: %__MODULE__{
           due: DateTime.t() | nil,
+          hops: non_neg_integer(),
+          keep: boolean() | nil,
           period: term(),
           robots: RobotsTxt.t() | nil,
           robots_fetched_at: DateTime.t() | nil,
-          source: module()
+          source: module(),
+          url: String.t() | nil
         }
 
   @doc """
@@ -115,6 +123,13 @@ defmodule Steinblick.Poller do
   reached is archived as a failure, and so is a page with no taps, or one
   that won't parse, along with the page.
 
+  Follows the tap list's redirects within the site at once, where robots.txt
+  allows them; a page it disallows is skipped. A redirect to another site
+  ends the check, and the next, at once, reads that site's robots.txt before
+  the page. More than five redirects in a row fail. A permanent redirect (301
+  or 308) is followed from then on; after a temporary one, the next check asks
+  the address before it again.
+
   Returns when to run the next check, with the new state. That's the next
   time the venue's hours set (see `Steinblick.Schedule`), or later if the
   site's slot is held until then: for the crawl delay, at least a minute,
@@ -141,6 +156,7 @@ defmodule Steinblick.Poller do
 
   # A check is done once it has fetched the tap list page, or found it can't.
   defp done?({:robots, _before, _robots}), do: false
+  defp done?({:moved, _host}), do: false
   defp done?(:held), do: false
   defp done?({:claim_failed, _exception}), do: false
   defp done?(_outcome), do: true
@@ -148,7 +164,7 @@ defmodule Steinblick.Poller do
   # Returns what came of the check, the earliest the next request may start
   # (`nil` if this check sent none), and the new state.
   defp send_request(%__MODULE__{source: source} = state, now) do
-    host = host(source)
+    host = host(state)
 
     if fresh?(state, now) and not allowed?(state) do
       record_failure(source, :disallowed)
@@ -168,18 +184,27 @@ defmodule Steinblick.Poller do
     if fresh?(state, now) do
       read_hours_at = if hours_due?(source, now), do: now
 
-      case HTTP.get(source.taplist_url()) do
-        {:ok, html} ->
+      case follow(state, url(state)) do
+        {{:ok, html}, state} ->
           earliest = hold_slot(host, now, delay(state.robots))
-          {{:page, archive_fetched(source, html, read_hours_at)}, earliest, state}
+          {{:page, archive_fetched(source, html, read_hours_at)}, earliest, settle(state)}
 
-        {:error, reason} ->
+        {{:moved, new_host}, state} ->
+          hold_slot(host, now, delay(state.robots))
+          {{:moved, new_host}, now, %{state | robots: nil, robots_fetched_at: nil}}
+
+        {:disallowed, state} ->
+          earliest = hold_slot(host, now, delay(state.robots))
+          record_failure(source, :disallowed)
+          {{:page, :disallowed}, earliest, settle(state)}
+
+        {{:error, reason}, state} ->
           earliest = hold_slot(host, now, wait(state.robots, reason))
           record_failure(source, reason)
-          {{:page, {:failed, reason}}, earliest, state}
+          {{:page, {:failed, reason}}, earliest, settle(state)}
       end
     else
-      case Robots.fetch(source.taplist_url()) do
+      case Robots.fetch(url(state)) do
         {:ok, robots} ->
           remember_delay(host, robots)
           earliest = hold_slot(host, now, delay(robots))
@@ -194,6 +219,42 @@ defmodule Steinblick.Poller do
       end
     end
   end
+
+  # Fetches the tap list at `url`, following redirects within the site at
+  # once, where robots.txt allows them. A redirect to another site ends the
+  # check, so that site's robots.txt can be read first. More than five in a
+  # row, counting those to other sites, fail.
+  defp follow(%__MODULE__{source: source} = state, url) do
+    case HTTP.get(url) do
+      {:redirect, status, to} ->
+        Logger.info("#{source.id()}'s tap list moved: #{url} → #{to}")
+
+        state = %{
+          state
+          | hops: state.hops + 1,
+            keep: state.keep != false and status in @permanent_redirects,
+            url: to
+        }
+
+        cond do
+          state.hops > @max_redirects -> {{:error, :too_many_redirects}, state}
+          host_of(to) != host_of(url) -> {{:moved, host_of(to)}, state}
+          not Robots.allowed?(state.robots, @agent, to) -> {:disallowed, state}
+          true -> follow(state, to)
+        end
+
+      response ->
+        {response, state}
+    end
+  end
+
+  # Once a check is done: the redirects in a row start over, and the address
+  # they led to is kept only if every one was permanent.
+  defp settle(%__MODULE__{keep: false} = state), do: %{state | hops: 0, keep: nil, url: nil}
+  defp settle(state), do: %{state | hops: 0, keep: nil}
+
+  defp url(%__MODULE__{url: nil, source: source}), do: source.taplist_url()
+  defp url(%__MODULE__{url: url}), do: url
 
   # Says when the venue enters another part of its day, as of the check's
   # scheduled time.
@@ -275,7 +336,8 @@ defmodule Steinblick.Poller do
       else: "Etc/UTC"
   end
 
-  defp host(source), do: URI.parse(source.taplist_url()).host
+  defp host(%__MODULE__{} = state), do: host_of(url(state))
+  defp host_of(url), do: URI.parse(url).host
 
   # Reads the hours from a page already fetched, and logs them if they
   # changed. If they can't be read, the hours known before are kept, and the
@@ -373,8 +435,8 @@ defmodule Steinblick.Poller do
   defp fresh?(%__MODULE__{robots_fetched_at: fetched_at}, now),
     do: DateTime.diff(now, fetched_at) < @robots_max_age_s
 
-  defp allowed?(%__MODULE__{robots: robots, source: source}),
-    do: Robots.allowed?(robots, @agent, source.taplist_url())
+  defp allowed?(%__MODULE__{robots: robots} = state),
+    do: Robots.allowed?(robots, @agent, url(state))
 
   # Stores the crawl delay, so every later claim (after a restart, say) holds
   # the slot as long as the site asks.
@@ -417,8 +479,12 @@ defmodule Steinblick.Poller do
 
   # One line per check: the request it sent and what came of it, or why it
   # sent none, then when the next check is.
+  # A move to another site polls there at once, so its line says only that.
+  defp log_check(%__MODULE__{source: source}, {:moved, host}, _next, _now),
+    do: Logger.info("Not polling #{source.id()}: moved to #{host}; polling new location now")
+
   defp log_check(%__MODULE__{source: source} = state, outcome, next, now) do
-    {level, message} = check_message(outcome, source, host(source))
+    {level, message} = check_message(outcome, source, host(state), url(state))
 
     Logger.log(
       level,
@@ -447,37 +513,37 @@ defmodule Steinblick.Poller do
   defp of({:claim_failed, _exception}, _source), do: ""
   defp of(_outcome, source), do: " of #{source.id()}"
 
-  defp check_message({:robots, before, robots}, source, host),
-    do: {:info, "Fetched #{host}/robots.txt: #{robots_news(source, before, robots)}"}
+  defp check_message({:robots, before, robots}, _source, host, url),
+    do: {:info, "Fetched #{host}/robots.txt: #{robots_news(url, before, robots)}"}
 
-  defp check_message({:robots_failed, reason}, _source, host),
+  defp check_message({:robots_failed, reason}, _source, host, _url),
     do: {:warning, "Couldn't fetch #{host}/robots.txt: #{describe(reason)}"}
 
-  defp check_message({:page, {:changed, []}}, source, _host),
+  defp check_message({:page, {:changed, []}}, source, _host, _url),
     do: {:info, "Fetched #{source.id()}'s tap list: changed"}
 
-  defp check_message({:page, {:changed, lines}}, source, _host),
+  defp check_message({:page, {:changed, lines}}, source, _host, _url),
     do: {:info, "Fetched #{source.id()}'s tap list: #{count(lines, "change")}"}
 
-  defp check_message({:page, :unchanged}, source, _host),
+  defp check_message({:page, :unchanged}, source, _host, _url),
     do: {:info, "Fetched #{source.id()}'s tap list: unchanged"}
 
-  defp check_message({:page, :no_taps}, source, _host),
+  defp check_message({:page, :no_taps}, source, _host, _url),
     do: {:warning, "Fetched #{source.id()}'s tap list: no taps found (page kept)"}
 
-  defp check_message({:page, {:unparsable, message}}, source, _host),
+  defp check_message({:page, {:unparsable, message}}, source, _host, _url),
     do: {:warning, "Fetched #{source.id()}'s tap list: couldn't parse (page kept): #{message}"}
 
-  defp check_message({:page, {:failed, reason}}, source, _host),
+  defp check_message({:page, {:failed, reason}}, source, _host, _url),
     do: {:warning, "Couldn't fetch #{source.id()}'s tap list: #{describe(reason)}"}
 
-  defp check_message({:page, :disallowed}, source, _host),
+  defp check_message({:page, :disallowed}, source, _host, _url),
     do: {:warning, "Skipped #{source.id()}'s tap list: disallowed by robots.txt"}
 
-  defp check_message(:held, source, host),
+  defp check_message(:held, source, host, _url),
     do: {:info, "Not polling #{source.id()}: #{host}'s request slot is held"}
 
-  defp check_message({:claim_failed, exception}, source, host) do
+  defp check_message({:claim_failed, exception}, source, host, _url) do
     {:warning,
      "Not polling #{source.id()}: can't claim #{host}'s request slot: " <>
        Exception.message(exception)}
@@ -488,28 +554,29 @@ defmodule Steinblick.Poller do
 
   # What robots.txt says for the tap list: all of it on first reading it, and
   # after that only what changed.
-  defp robots_news(source, nil, robots),
-    do: "crawl delay #{seconds(delay(robots))}, tap list #{allowance(source, robots)}"
+  defp robots_news(url, nil, robots),
+    do: "crawl delay #{seconds(delay(robots))}, tap list #{allowance(url, robots)}"
 
-  defp robots_news(source, before, robots) do
+  defp robots_news(url, before, robots) do
     news =
       [
         delay(before) != delay(robots) &&
           "crawl delay changed from #{seconds(delay(before))} to #{seconds(delay(robots))}",
-        allowance(source, before) != allowance(source, robots) &&
-          "tap list now #{allowance(source, robots)}"
+        allowance(url, before) != allowance(url, robots) &&
+          "tap list now #{allowance(url, robots)}"
       ]
       |> Enum.filter(& &1)
 
     if news == [], do: "unchanged", else: Enum.join(news, ", ")
   end
 
-  defp allowance(source, robots) do
-    if Robots.allowed?(robots, @agent, source.taplist_url()),
+  defp allowance(url, robots) do
+    if Robots.allowed?(robots, @agent, url),
       do: "allowed",
       else: "disallowed"
   end
 
+  defp describe(:too_many_redirects), do: "more than #{@max_redirects} redirects"
   defp describe({:status, status, nil}), do: "status #{status}"
 
   defp describe({:status, status, retry_after}),

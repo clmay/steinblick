@@ -9,13 +9,17 @@ defmodule Steinblick.HTTP do
   @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
   @version Mix.Project.config()[:version]
 
+  # The statuses that send a request elsewhere (RFC 9110, 15.4).
+  @redirect_statuses [301, 302, 303, 307, 308]
+
   @doc """
   Fetches `url` once, without retrying, and returns the response body.
 
   Follows no redirect unless `:redirects` says how many to follow in a row
   (`0` by default); one more than that gives `{:error,
-  %Req.TooManyRedirectsError{}}`, and a redirect not followed is a response
-  other than a 2xx.
+  %Req.TooManyRedirectsError{}}`. Following none, it returns a redirect (301,
+  302, 303, 307 or 308, with a `Location`) as `{:redirect, status, url}`,
+  with the address resolved against `url`.
 
   Returns `{:error, {:status, status, retry_after}}` for any response other
   than a 2xx, where `retry_after` is how many seconds the server's
@@ -24,6 +28,7 @@ defmodule Steinblick.HTTP do
   """
   @spec get(String.t(), redirects: non_neg_integer()) ::
           {:ok, String.t()}
+          | {:redirect, 301 | 302 | 303 | 307 | 308, String.t()}
           | {:error, {:status, pos_integer(), non_neg_integer() | nil} | Exception.t()}
   def get(url, opts \\ []) do
     redirects = Keyword.get(opts, :redirects, 0)
@@ -40,6 +45,13 @@ defmodule Steinblick.HTTP do
     case Req.get(url, req_options) do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
+
+      {:ok, %Req.Response{status: status} = response}
+      when status in @redirect_statuses and redirects == 0 ->
+        case Req.Response.get_header(response, "location") do
+          [location | _] -> {:redirect, status, url |> URI.merge(location) |> URI.to_string()}
+          [] -> {:error, {:status, status, retry_after(response)}}
+        end
 
       {:ok, %Req.Response{status: status} = response} ->
         {:error, {:status, status, retry_after(response)}}
