@@ -112,13 +112,15 @@ defmodule Steinblick.Poller do
       status ->
         state = %{state | read_hours_at: if(hours_due?(source, known, now), do: now)}
         {delay, state, outcome} = poll_open(state)
-        {wait_after(outcome, delay, status), %{state | read_hours_at: nil}}
+        wait = wait_after(outcome, delay, status)
+        log_poll(source, outcome, wait, now)
+        {wait, %{state | read_hours_at: nil}}
     end
   end
 
   # A poll that only fetched robots.txt comes back for the page as soon as the
   # crawl delay allows, whatever the hour.
-  defp wait_after(:robots_fetched, delay, _status), do: delay
+  defp wait_after({:robots, _before, _robots}, delay, _status), do: delay
   defp wait_after(_outcome, delay, status), do: after_status(delay, status)
 
   defp poll_open(%__MODULE__{source: source} = state) do
@@ -128,18 +130,13 @@ defmodule Steinblick.Poller do
       :ok ->
         {delay, state, outcome} = poll_claimed(state)
         hold_slot(host, delay)
-        log_poll(source, outcome, delay)
         {delay, state, outcome}
 
       {:wait, wait_ms} ->
         {wait_ms, state, :held}
 
       {:error, exception} ->
-        Logger.warning(
-          "Not polling #{host}: can't claim its request slot: " <> Exception.message(exception)
-        )
-
-        {@floor_ms, state, :held}
+        {@floor_ms, state, {:claim_failed, exception}}
     end
   end
 
@@ -169,18 +166,10 @@ defmodule Steinblick.Poller do
       end
   end
 
-  # The wait is in whole milliseconds, so `now` plus the wait can fall just
-  # short of the minute the next poll is due; show it to the nearest minute.
   defp log_closed(source, wait_ms, opens_at, now) do
-    next_poll =
-      now
-      |> DateTime.add(wait_ms + 30_000, :millisecond)
-      |> DateTime.shift_zone!(source.time_zone())
-
     Logger.info(
       "Not polling #{source.id()}: closed until #{clock(opens_at)}; " <>
-        "next poll at #{clock(next_poll)} (in #{div(wait_ms, 3_600_000)}h " <>
-        "#{wait_ms |> rem(3_600_000) |> div(60_000)}m)"
+        "next poll #{next_poll(source, wait_ms, now)}"
     )
   end
 
@@ -224,16 +213,18 @@ defmodule Steinblick.Poller do
   # Each poll sends one request: robots.txt when it's due, or else the page.
   defp poll_claimed(state) do
     if fresh?(state) do
-      {delay, check} = poll_page(state)
-      {delay, state, check}
+      {delay, result} = poll_page(state)
+      {delay, state, {:page, result}}
     else
       case fetch_robots(state) do
-        {:ok, state} ->
-          {delay(state.robots), state, :robots_fetched}
+        {:ok, new_state} ->
+          {delay(new_state.robots), new_state, {:robots, state.robots, new_state.robots}}
 
         {:error, reason} ->
-          check = record_failure(state.source, {:robots_txt, reason})
-          {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}, check}
+          record_failure(state.source, {:robots_txt, reason})
+
+          {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil},
+           {:robots_failed, reason}}
       end
     end
   end
@@ -255,11 +246,23 @@ defmodule Steinblick.Poller do
     %{poller: poller, timer: Process.send_after(self(), :poll, delay)}
   end
 
+  # Archives the page, and returns what came of it: `:changed`, `:unchanged`,
+  # or why it couldn't be used.
   defp archive_page(source, html) do
     case parse(source, html) do
-      {:ok, []} -> record_failure(source, :no_taps, html)
-      {:ok, taps} -> source.id() |> Archive.record_success(html, taps) |> unwrap!()
-      {:error, message} -> record_failure(source, {:unparsable, message}, html)
+      {:ok, []} ->
+        record_failure(source, :no_taps, html)
+        :no_taps
+
+      {:ok, taps} ->
+        %Archive.Check{result: result} =
+          source.id() |> Archive.record_success(html, taps) |> unwrap!()
+
+        result
+
+      {:error, message} ->
+        record_failure(source, {:unparsable, message}, html)
+        {:unparsable, message}
     end
   end
 
@@ -301,30 +304,135 @@ defmodule Steinblick.Poller do
 
     if RobotsTxt.allowed?(robots, @agent, url) do
       case HTTP.get(url) do
-        {:ok, html} -> {delay(robots), archive_fetched(source, html, read_hours_at)}
-        {:error, reason} -> {wait(robots, reason), record_failure(source, reason)}
+        {:ok, html} ->
+          {delay(robots), archive_fetched(source, html, read_hours_at)}
+
+        {:error, reason} ->
+          record_failure(source, reason)
+          {wait(robots, reason), {:failed, reason}}
       end
     else
-      {delay(robots), record_failure(source, :disallowed)}
+      record_failure(source, :disallowed)
+      {delay(robots), :disallowed}
     end
   end
 
   # Archives the taps first, so that hours can never get in their way.
   defp archive_fetched(source, html, read_hours_at) do
-    check = archive_page(source, html)
+    result = archive_page(source, html)
     if read_hours_at && hours_on_taplist?(source), do: remember_hours(source, html, read_hours_at)
-    check
+    result
   end
 
-  defp log_poll(source, :robots_fetched, delay) do
-    Logger.info("Polled #{source.id()}: robots.txt, next poll in #{div(delay, 1000)}s")
+  # One line per poll: the request it sent and what came of it, or why it sent
+  # none, then when the next poll is, once every rule has set the wait.
+  defp log_poll(source, outcome, wait, now) do
+    {level, message} = poll_message(outcome, source, URI.parse(source.taplist_url()).host)
+
+    Logger.log(
+      level,
+      "#{message}; next poll#{of(outcome, source)} #{next_poll(source, wait, now)}"
+    )
   end
 
-  defp log_poll(source, %Archive.Check{result: result, error: error}, delay) do
-    found = if error, do: "#{result} #{error}", else: "#{result}"
+  # A line about a request names the source the next poll is of; a line that
+  # begins "Not polling <source>" already has.
+  defp of(:held, _source), do: ""
+  defp of({:claim_failed, _exception}, _source), do: ""
+  defp of(_outcome, source), do: " of #{source.id()}"
 
-    Logger.info("Polled #{source.id()}: #{found}, next poll in #{div(delay, 1000)}s")
+  defp poll_message({:robots, before, robots}, source, host),
+    do: {:info, "Fetched #{host}/robots.txt: #{robots_news(source, before, robots)}"}
+
+  defp poll_message({:robots_failed, reason}, _source, host),
+    do: {:warning, "Couldn't fetch #{host}/robots.txt: #{describe(reason)}"}
+
+  defp poll_message({:page, result}, source, _host) when result in [:changed, :unchanged],
+    do: {:info, "Fetched #{source.id()}'s tap list: #{result}"}
+
+  defp poll_message({:page, :no_taps}, source, _host),
+    do: {:warning, "Fetched #{source.id()}'s tap list: no taps found (page kept)"}
+
+  defp poll_message({:page, {:unparsable, message}}, source, _host),
+    do: {:warning, "Fetched #{source.id()}'s tap list: couldn't parse (page kept): #{message}"}
+
+  defp poll_message({:page, {:failed, reason}}, source, _host),
+    do: {:warning, "Couldn't fetch #{source.id()}'s tap list: #{describe(reason)}"}
+
+  defp poll_message({:page, :disallowed}, source, _host),
+    do: {:warning, "Skipped #{source.id()}'s tap list: disallowed by robots.txt"}
+
+  defp poll_message(:held, source, host),
+    do: {:info, "Not polling #{source.id()}: #{host}'s request slot is held"}
+
+  defp poll_message({:claim_failed, exception}, source, host) do
+    {:warning,
+     "Not polling #{source.id()}: can't claim #{host}'s request slot: " <>
+       Exception.message(exception)}
   end
+
+  # What robots.txt says for the tap list: all of it on first reading it, and
+  # after that only what changed.
+  defp robots_news(source, nil, robots),
+    do: "crawl delay #{seconds(delay(robots))}, tap list #{allowance(source, robots)}"
+
+  defp robots_news(source, before, robots) do
+    news =
+      [
+        delay(before) != delay(robots) &&
+          "crawl delay changed from #{seconds(delay(before))} to #{seconds(delay(robots))}",
+        allowance(source, before) != allowance(source, robots) &&
+          "tap list now #{allowance(source, robots)}"
+      ]
+      |> Enum.filter(& &1)
+
+    if news == [], do: "unchanged", else: Enum.join(news, ", ")
+  end
+
+  defp allowance(source, robots) do
+    if RobotsTxt.allowed?(robots, @agent, source.taplist_url()),
+      do: "allowed",
+      else: "disallowed"
+  end
+
+  defp describe({:status, status, nil}), do: "status #{status}"
+
+  defp describe({:status, status, retry_after}),
+    do: "status #{status}, Retry-After #{retry_after}s"
+
+  defp describe(%{__exception__: true} = exception), do: Exception.message(exception)
+  defp describe(reason), do: inspect(reason)
+
+  # The wait is in whole milliseconds, so `now` plus the wait can fall just
+  # short of the minute the next poll is due; show it to the nearest minute.
+  defp next_poll(source, wait, now) do
+    at =
+      now
+      |> DateTime.add(wait + 30_000, :millisecond)
+      |> DateTime.shift_zone!(time_zone(source))
+
+    "at #{clock(at)} (in #{duration(wait)})"
+  end
+
+  defp time_zone(source) do
+    if function_exported?(source, :time_zone, 0), do: source.time_zone(), else: "Etc/UTC"
+  end
+
+  # To the nearest second under a minute, and the nearest minute from there.
+  defp duration(ms) when ms < 59_500, do: "#{round(ms / 1000)}s"
+
+  defp duration(ms) do
+    minutes = round(ms / 60_000)
+
+    case {div(minutes, 60), rem(minutes, 60)} do
+      {0, m} -> "#{m}m"
+      {h, 0} -> "#{h}h"
+      {h, m} -> "#{h}h #{m}m"
+    end
+  end
+
+  defp seconds(ms) when rem(ms, 1000) == 0, do: "#{div(ms, 1000)}s"
+  defp seconds(ms), do: "#{ms / 1000}s"
 
   defp record_failure(source, reason, html \\ nil) do
     source.id() |> Archive.record_failure(reason, html) |> unwrap!()

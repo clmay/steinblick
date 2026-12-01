@@ -399,27 +399,133 @@ defmodule Steinblick.PollerTest do
     end
   end
 
-  describe "poll/1 logging" do
+  describe "poll/2 logging" do
     # Tests log warnings and up; let the poller's info through, just here.
     setup do
       Logger.put_module_level(Poller, :info)
       on_exit(fn -> Logger.delete_module_level(Poller) end)
     end
 
-    test "logs what each poll found and when the next one is" do
-      serve(page: "<p>pils</p>")
+    # Monday 30 November 2026, 3pm UTC; the test sources' venues keep UTC.
+    @now ~U[2026-11-30 15:00:00Z]
 
-      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource)) end)
+    test "logs robots.txt's crawl delay and whether the tap list is allowed, on first fetching it" do
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: :forbidden)
 
-      assert log =~ "Polled test: changed, next poll in 60s"
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource), @now) end)
+
+      assert log =~
+               "Fetched example.com/robots.txt: crawl delay 120s, tap list allowed; " <>
+                 "next poll of test at 3:02pm (in 2m)"
     end
 
-    test "logs why a poll failed" do
+    test "logs robots.txt as unchanged when it is" do
+      serve(page: "<p>pils</p>")
+
+      log = capture_log(fn -> Poller.poll(stale_robots(TestSource), @now) end)
+
+      assert log =~
+               "Fetched example.com/robots.txt: unchanged; next poll of test at 3:01pm (in 1m)"
+    end
+
+    test "logs a changed crawl delay" do
+      serve(page: "<p>pils</p>")
+      state = stale_robots(TestSource)
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+
+      assert log =~ "Fetched example.com/robots.txt: crawl delay changed from 60s to 120s;"
+    end
+
+    test "logs the tap list becoming disallowed" do
+      serve(page: "<p>pils</p>")
+      state = stale_robots(TestSource)
+      serve(robots: "User-agent: *\nDisallow: /taps\n", page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+
+      assert log =~ "Fetched example.com/robots.txt: tap list now disallowed;"
+    end
+
+    test "logs why robots.txt couldn't be fetched" do
+      serve(robots: {503, "300"}, page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource), @now) end)
+
+      assert log =~
+               "Couldn't fetch example.com/robots.txt: status 503, Retry-After 300s; " <>
+                 "next poll of test at 3:05pm (in 5m)"
+    end
+
+    test "logs whether the tap list changed" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+      assert log =~ "Fetched test's tap list: changed; next poll of test at 3:01pm (in 1m)"
+
+      free_slot()
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+      assert log =~ "Fetched test's tap list: unchanged; next poll of test at 3:01pm (in 1m)"
+    end
+
+    test "logs a tap list with no taps" do
+      serve(page: "")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource), @now) end)
+
+      assert log =~ "Fetched test's tap list: no taps found (page kept); next poll of test at"
+    end
+
+    test "logs a tap list that won't parse, and why" do
+      serve(page: "<p>garbled</p>")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource), @now) end)
+
+      assert log =~ "Fetched test's tap list: couldn't parse (page kept): unexpected layout"
+    end
+
+    test "logs an error status, and the Retry-After it came with" do
       serve(page: {503, "300"})
 
-      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource)) end)
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource), @now) end)
 
-      assert log =~ "Polled test: error {:status, 503, 300}, next poll in 300s"
+      assert log =~
+               "Couldn't fetch test's tap list: status 503, Retry-After 300s; " <>
+                 "next poll of test at 3:05pm (in 5m)"
+    end
+
+    test "logs a request that got no response" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+      Req.Test.stub(HTTP, &Req.Test.transport_error(&1, :timeout))
+
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+
+      assert log =~ "Couldn't fetch test's tap list: timeout; next poll of test at"
+    end
+
+    test "logs a tap list it skipped because robots.txt disallows it" do
+      serve(robots: "User-agent: *\nDisallow: /taps\n", page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(TestSource), @now) end)
+
+      assert log =~
+               "Skipped test's tap list: disallowed by robots.txt; " <>
+                 "next poll of test at 3:01pm (in 1m)"
+    end
+
+    test "logs the next poll on its mark, in a margin" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 11:01:00Z]
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, now), now) end)
+
+      assert log =~
+               "Fetched hours_test's tap list: changed; " <>
+                 "next poll of hours_test at 11:10am (in 9m)"
     end
 
     test "logs that the venue is closed, until when, and when it'll poll next" do
@@ -430,8 +536,18 @@ defmodule Steinblick.PollerTest do
           Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
         end)
 
-      assert log =~
-               "Not polling hours_test: closed until 12:00pm; next poll at 11:00am (in 8h 0m)"
+      assert log =~ "Not polling hours_test: closed until 12:00pm; next poll at 11:00am (in 8h)"
+    end
+
+    test "gives hours and minutes both when the wait has both" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+
+      log =
+        capture_log(fn ->
+          Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 09:32:00Z])
+        end)
+
+      assert log =~ "next poll at 11:00am (in 1h 28m)"
     end
 
     test "gives the next poll's time to the minute, however far into a second it is" do
@@ -443,6 +559,27 @@ defmodule Steinblick.PollerTest do
         end)
 
       assert log =~ "next poll at 11:00am"
+    end
+
+    test "logs that the site's request slot is held, and when it'll poll next" do
+      :ok = RateLimit.claim("example.com", 42_000)
+      serve(robots: :forbidden, page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource), @now) end)
+
+      assert log =~
+               "Not polling test: example.com's request slot is held; " <>
+                 "next poll at 3:01pm (in 42s)"
+    end
+
+    test "logs why the site's request slot couldn't be claimed" do
+      Repo.query!("DROP TABLE request_slots")
+      serve(robots: :forbidden, page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(Poller.new(TestSource), @now) end)
+
+      assert log =~ "Not polling test: can't claim example.com's request slot: "
+      assert log =~ "next poll at 3:01pm (in 1m)"
     end
   end
 
@@ -490,6 +627,13 @@ defmodule Steinblick.PollerTest do
   end
 
   defp free_slot, do: Repo.delete_all(Slot)
+
+  # A poller whose robots.txt (from the stub served) is a day old, with the
+  # site's slot free, so its next poll fetches robots.txt again.
+  defp stale_robots(source) do
+    state = robots_fetched(source)
+    %{state | robots_fetched_at: state.robots_fetched_at - @day_ms}
+  end
 
   # A poller that has fetched robots.txt (from the stub served), with the
   # site's slot free again, so its next poll fetches the page.
