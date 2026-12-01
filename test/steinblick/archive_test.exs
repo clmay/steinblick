@@ -22,6 +22,19 @@ defmodule Steinblick.ArchiveTest do
     end
   end
 
+  describe "latest_taps/1" do
+    test "is nil before any snapshot" do
+      assert Archive.latest_taps("bier_stein") == nil
+    end
+
+    test "is the latest snapshot's taps, as stored" do
+      {:ok, _check} = Archive.record_success("bier_stein", "<html>1</html>", [%{number: 1}])
+      {:ok, _check} = Archive.record_success("bier_stein", "<html>2</html>", [%{number: 2}])
+
+      assert Archive.latest_taps("bier_stein") == [%{"number" => 2}]
+    end
+  end
+
   describe "record_failure/3" do
     test "records the check as an error, with the reason and no snapshot" do
       {:ok, check} = Archive.record_failure("bier_stein", {:status, 503})

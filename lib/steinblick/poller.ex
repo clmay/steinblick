@@ -10,7 +10,7 @@ defmodule Steinblick.Poller do
 
   use GenServer
 
-  alias Steinblick.{Archive, HoursOfOperation, HTTP, RateLimit, Robots, Schedule}
+  alias Steinblick.{Archive, HoursOfOperation, HTTP, RateLimit, Robots, Schedule, TapChanges}
 
   require Logger
 
@@ -246,8 +246,8 @@ defmodule Steinblick.Poller do
     %{poller: poller, timer: Process.send_after(self(), :poll, delay)}
   end
 
-  # Archives the page, and returns what came of it: `:changed`, `:unchanged`,
-  # or why it couldn't be used.
+  # Archives the page, and returns what came of it: `{:changed, lines}` (one
+  # line per tap that changed), `:unchanged`, or why it couldn't be used.
   defp archive_page(source, html) do
     case parse(source, html) do
       {:ok, []} ->
@@ -255,10 +255,15 @@ defmodule Steinblick.Poller do
         :no_taps
 
       {:ok, taps} ->
-        %Archive.Check{result: result} =
-          source.id() |> Archive.record_success(html, taps) |> unwrap!()
+        before = Archive.latest_taps(source.id())
 
-        result
+        case source.id() |> Archive.record_success(html, taps) |> unwrap!() do
+          %Archive.Check{result: :changed} ->
+            {:changed, TapChanges.describe(source, before, taps)}
+
+          %Archive.Check{result: :unchanged} ->
+            :unchanged
+        end
 
       {:error, message} ->
         record_failure(source, {:unparsable, message}, html)
@@ -333,6 +338,9 @@ defmodule Steinblick.Poller do
       level,
       "#{message}; next poll#{of(outcome, source)} #{next_poll(source, wait, now)}"
     )
+
+    with {:page, {:changed, lines}} <- outcome,
+         do: Enum.each(lines, &Logger.info("  " <> &1))
   end
 
   # A line about a request names the source the next poll is of; a line that
@@ -347,8 +355,14 @@ defmodule Steinblick.Poller do
   defp poll_message({:robots_failed, reason}, _source, host),
     do: {:warning, "Couldn't fetch #{host}/robots.txt: #{describe(reason)}"}
 
-  defp poll_message({:page, result}, source, _host) when result in [:changed, :unchanged],
-    do: {:info, "Fetched #{source.id()}'s tap list: #{result}"}
+  defp poll_message({:page, {:changed, []}}, source, _host),
+    do: {:info, "Fetched #{source.id()}'s tap list: changed"}
+
+  defp poll_message({:page, {:changed, lines}}, source, _host),
+    do: {:info, "Fetched #{source.id()}'s tap list: #{count(lines, "change")}"}
+
+  defp poll_message({:page, :unchanged}, source, _host),
+    do: {:info, "Fetched #{source.id()}'s tap list: unchanged"}
 
   defp poll_message({:page, :no_taps}, source, _host),
     do: {:warning, "Fetched #{source.id()}'s tap list: no taps found (page kept)"}
@@ -370,6 +384,9 @@ defmodule Steinblick.Poller do
      "Not polling #{source.id()}: can't claim #{host}'s request slot: " <>
        Exception.message(exception)}
   end
+
+  defp count([_one], noun), do: "1 #{noun}"
+  defp count(list, noun), do: "#{length(list)} #{noun}s"
 
   # What robots.txt says for the tap list: all of it on first reading it, and
   # after that only what changed.
