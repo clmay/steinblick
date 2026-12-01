@@ -20,6 +20,12 @@ if System.get_env("PHX_SERVER") do
   config :steinblick, SteinblickWeb.Endpoint, server: true
 end
 
+# Poll every source only when POLL=true, and never while testing, so tests
+# can't reach a real site.
+if config_env() != :test do
+  config :steinblick, poll: System.get_env("POLL") == "true"
+end
+
 config :steinblick, SteinblickWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 

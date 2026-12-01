@@ -9,7 +9,8 @@ import Config
 
 config :steinblick,
   ecto_repos: [Steinblick.Repo],
-  generators: [timestamp_type: :utc_datetime]
+  generators: [timestamp_type: :utc_datetime],
+  sources: [Steinblick.Sources.BierStein]
 
 # Configure the endpoint
 config :steinblick, SteinblickWeb.Endpoint,
