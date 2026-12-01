@@ -8,12 +8,14 @@ defmodule Steinblick.Robots do
   defguardp is_hex(char) when char in ?0..?9 or char in ?A..?F or char in ?a..?f
 
   @redirects 5
+  @parse_limit 500 * 1024
 
   @doc """
   Fetches the robots.txt for the site `url` belongs to.
 
   Follows up to five redirects in a row, even to another site, and applies
-  the file it finds to the page's site, as RFC 9309 says.
+  the file it finds to the page's site, as RFC 9309 says. Parses the first
+  500 KiB of the file, and ignores the rest.
 
   Returns `{:ok, robots}` when the site answers: the parsed file, or rules
   that allow everything when the file is unavailable (a 4xx status other than
@@ -28,7 +30,7 @@ defmodule Steinblick.Robots do
     case url |> robots_url() |> HTTP.get(redirects: @redirects) do
       # 2xx: the file (2.3.1.1).
       {:ok, body} ->
-        {:ok, RobotsTxt.parse(body)}
+        {:ok, body |> limit() |> RobotsTxt.parse()}
 
       # 3xx: more than five redirects make the file unavailable (2.3.1.2).
       {:error, %Req.TooManyRedirectsError{}} ->
@@ -128,6 +130,18 @@ defmodule Steinblick.Robots do
     do: byte in ?A..?Z or byte in ?a..?z or byte in ?0..?9 or byte in [?-, ?., ?_, ?~]
 
   defp percent(byte), do: "%" <> (byte |> Integer.to_string(16) |> String.pad_leading(2, "0"))
+
+  # Cuts the file at the last whole line within the limit.
+  defp limit(body) when byte_size(body) <= @parse_limit, do: body
+
+  defp limit(body) do
+    head = binary_part(body, 0, @parse_limit)
+
+    case :binary.matches(head, "\n") do
+      [] -> ""
+      matches -> binary_part(head, 0, matches |> List.last() |> elem(0))
+    end
+  end
 
   defp robots_url(url) do
     uri = URI.parse(url)
