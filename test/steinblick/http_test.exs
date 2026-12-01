@@ -12,7 +12,13 @@ defmodule Steinblick.HTTPTest do
       assert HTTP.get(@url) == {:ok, "<html>taps</html>"}
     end
 
-    test "returns the status as an error on a non-200 response" do
+    test "returns the body on any 2xx response" do
+      Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 203, "<p>taps</p>"))
+
+      assert HTTP.get(@url) == {:ok, "<p>taps</p>"}
+    end
+
+    test "returns the status as an error on a non-2xx response" do
       Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 404, "Not Found"))
 
       assert HTTP.get(@url) == {:error, {:status, 404, nil}}
