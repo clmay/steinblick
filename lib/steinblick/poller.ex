@@ -10,12 +10,13 @@ defmodule Steinblick.Poller do
 
   use GenServer
 
-  alias Steinblick.{Archive, HTTP, RateLimit, Robots}
+  alias Steinblick.{Archive, HoursOfOperation, HTTP, RateLimit, Robots, Schedule}
 
   require Logger
 
   @agent "steinblick"
   @floor_ms 60_000
+  @margin_interval_ms 10 * 60 * 1000
   @robots_max_age_ms 24 * 60 * 60 * 1000
 
   defstruct [:robots, :robots_fetched_at, :source]
@@ -64,22 +65,38 @@ defmodule Steinblick.Poller do
   def new(source), do: %__MODULE__{source: source}
 
   @doc """
-  Polls the source once and archives what it found.
+  Polls the source once, as of `now`, and archives what it found.
 
-  First claims the site's request slot (see `Steinblick.RateLimit`), and
-  sends nothing if the slot is still held or can't be claimed. Then fetches
-  robots.txt if the state has none from the last day, and
-  skips the tap page if robots.txt disallows it or can't be reached. A page
-  with no taps, or one that won't parse, is archived as a failure along with
-  the page.
+  If the source has hours of operation (see `Steinblick.Schedule`) and the
+  venue is closed at `now`, sends nothing and records nothing. Otherwise first
+  claims the site's request slot (see `Steinblick.RateLimit`), and sends
+  nothing if the slot is still held or can't be claimed. Then fetches
+  robots.txt if the state has none from the last day, and skips the tap page
+  if robots.txt disallows it or can't be reached. A page with no taps, or one
+  that won't parse, is archived as a failure along with the page.
 
   Returns how many milliseconds to wait before the next poll, with the new
-  state. That's the crawl delay, or longer if the server asked for longer
-  with `Retry-After`. The site's slot is held for that long too, so not even
-  a restart can poll sooner.
+  state. While the venue is open, that's the crawl delay (at least a minute),
+  or longer if the server asked for longer with `Retry-After`. In the hour
+  before opening or after closing, it's 10 minutes, but no later than the end
+  of that hour, and never sooner than the crawl delay. While closed, it's
+  until the next of those hours begins. The site's slot is held for the crawl
+  delay too, so not even a restart can poll sooner.
   """
-  @spec poll(t()) :: {pos_integer(), t()}
-  def poll(%__MODULE__{source: source} = state) do
+  @spec poll(t(), DateTime.t()) :: {pos_integer(), t()}
+  def poll(%__MODULE__{source: source} = state, now \\ DateTime.utc_now()) do
+    case schedule(source, now) do
+      {:closed, wait_ms} ->
+        Logger.info("Not polling #{source.id()}: closed, next poll in #{div(wait_ms, 1000)}s")
+        {wait_ms, state}
+
+      status ->
+        {delay, state} = poll_open(state)
+        {after_status(delay, status), state}
+    end
+  end
+
+  defp poll_open(%__MODULE__{source: source} = state) do
     host = URI.parse(source.taplist_url()).host
 
     case RateLimit.claim(host, claim_delay(state)) do
@@ -98,6 +115,37 @@ defmodule Steinblick.Poller do
         )
 
         {@floor_ms, state}
+    end
+  end
+
+  # In a margin, poll every 10 minutes, but come back when the margin ends (at
+  # opening time, say), and never sooner than the delay the poll asked for.
+  defp after_status(delay, :open), do: delay
+
+  defp after_status(delay, {:margin, ms_left}),
+    do: @margin_interval_ms |> min(ms_left) |> max(delay)
+
+  # A source with hours of operation is polled around the hours it last read;
+  # one without, or whose hours aren't known yet, at any hour.
+  defp schedule(source, now) do
+    if Code.ensure_loaded?(source) and function_exported?(source, :time_zone, 0) do
+      source.id() |> known_hours() |> Schedule.status(source.time_zone(), now)
+    else
+      :open
+    end
+  end
+
+  defp known_hours(source_id) do
+    case HoursOfOperation.latest(source_id) do
+      {:ok, hours} ->
+        hours
+
+      :none ->
+        nil
+
+      {:error, exception} ->
+        Logger.warning("Can't read #{source_id}'s hours: " <> Exception.message(exception))
+        nil
     end
   end
 
