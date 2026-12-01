@@ -31,6 +31,25 @@ defmodule Steinblick.RobotsTest do
       assert RobotsTxt.allowed?(robots, "steinblick", @url)
     end
 
+    test "allows everything when the file is gone, or forbidden to us (RFC 9309: unavailable)" do
+      for status <- [401, 403, 410] do
+        Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, status, ""))
+
+        assert {:ok, robots} = Robots.fetch(@url)
+        assert RobotsTxt.allowed?(robots, "steinblick", @url)
+      end
+    end
+
+    test "returns the error, with how long to wait, when the server asks us to slow down" do
+      Req.Test.stub(HTTP, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("retry-after", "600")
+        |> Plug.Conn.send_resp(429, "Too Many Requests")
+      end)
+
+      assert Robots.fetch(@url) == {:error, {:status, 429, 600}}
+    end
+
     test "follows a redirect to the file, even to another site, and applies it to the page's site" do
       Req.Test.stub(HTTP, fn
         %{host: "example.com", request_path: "/robots.txt"} = conn ->
