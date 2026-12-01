@@ -46,6 +46,12 @@ defmodule Steinblick.Sources.BierStein do
     |> Enum.map(&parse_tap/1)
   end
 
+  @doc """
+  Returns the public address of the tap page.
+  """
+  @spec url() :: String.t()
+  def url, do: @url
+
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(text), do: text
 
