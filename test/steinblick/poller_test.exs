@@ -5,7 +5,17 @@ defmodule Steinblick.PollerTest do
   @moduletag :capture_log
 
   alias Steinblick.Archive.Check
-  alias Steinblick.{HoursOfOperation, HoursTestSource, HTTP, Poller, RateLimit, TestSource}
+
+  alias Steinblick.{
+    HoursOfOperation,
+    HoursTestSource,
+    HTTP,
+    Poller,
+    RateLimit,
+    SeparateHoursTestSource,
+    TestSource
+  }
+
   alias Steinblick.RateLimit.Slot
 
   import ExUnit.CaptureLog
@@ -395,6 +405,11 @@ defmodule Steinblick.PollerTest do
       _ = :sys.get_state(pid)
 
       assert Repo.aggregate(Check, :count) == 2
+    end
+
+    test "refuses a source whose hours are on a page other than its tap list" do
+      assert Poller.start_link(SeparateHoursTestSource) ==
+               {:error, {:hours_page_unsupported, SeparateHoursTestSource}}
     end
 
     test "can run one poller per source under the same supervisor" do
