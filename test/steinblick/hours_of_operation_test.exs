@@ -75,4 +75,44 @@ defmodule Steinblick.HoursOfOperationTest do
       assert {:error, %Exqlite.Error{}} = HoursOfOperation.record("bier_stein", @hours, @read_at)
     end
   end
+
+  describe "describe/1" do
+    test "groups days in a row with the same hours" do
+      hours = %{
+        1 => {~T[12:00:00], ~T[22:00:00]},
+        2 => {~T[12:00:00], ~T[22:00:00]},
+        3 => {~T[12:00:00], ~T[22:00:00]},
+        4 => {~T[12:00:00], ~T[22:00:00]},
+        5 => {~T[12:00:00], ~T[23:00:00]},
+        6 => {~T[12:00:00], ~T[23:00:00]},
+        7 => {~T[12:00:00], ~T[21:00:00]}
+      }
+
+      assert HoursOfOperation.describe(hours) ==
+               "Mon–Thu 12:00pm–10:00pm, Fri–Sat 12:00pm–11:00pm, Sun 12:00pm–9:00pm"
+    end
+
+    test "says which days are closed, and gives midnight as 12:00am" do
+      hours = %{1 => {~T[16:30:00], ~T[00:00:00]}, 3 => {~T[16:30:00], ~T[00:00:00]}}
+
+      assert HoursOfOperation.describe(hours) ==
+               "Mon 4:30pm–12:00am, Tue closed, Wed 4:30pm–12:00am, Thu–Sun closed"
+    end
+  end
+
+  describe "describe_changes/2" do
+    test "gives each day that changed, as it is and as it was" do
+      before = %{5 => {~T[12:00:00], ~T[23:00:00]}, 6 => {~T[12:00:00], ~T[23:00:00]}}
+      now = %{5 => {~T[12:00:00], ~T[00:00:00]}}
+
+      assert HoursOfOperation.describe_changes(before, now) ==
+               "Fri 12:00pm–12:00am, was 12:00pm–11:00pm; Sat closed, was 12:00pm–11:00pm"
+    end
+
+    test "is nil when nothing changed" do
+      hours = %{1 => {~T[12:00:00], ~T[22:00:00]}}
+
+      assert HoursOfOperation.describe_changes(hours, hours) == nil
+    end
+  end
 end

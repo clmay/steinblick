@@ -549,6 +549,37 @@ defmodule Steinblick.PollerTest do
                  "next poll of hours_test at 11:10am (in 9m)"
     end
 
+    test "logs the hours in full on first reading them" do
+      serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, @now), @now) end)
+
+      assert log =~ "Read hours_test's hours: Mon–Sun 10:00am–8:00pm"
+    end
+
+    test "logs how the hours changed when they did" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-29 00:00:00Z])
+      serve(page: "<p>pils</p><p>open 12:00-22:00</p>")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, @now), @now) end)
+
+      assert log =~
+               "Read hours_test's hours: Tue 12:00pm–10:00pm, was closed; " <>
+                 "Wed 12:00pm–10:00pm, was closed;"
+    end
+
+    test "logs nothing about the hours when they're unchanged" do
+      all_week = Map.new(1..7, &{&1, {~T[12:00:00], ~T[22:00:00]}})
+      :ok = HoursOfOperation.record("hours_test", all_week, ~U[2026-11-29 00:00:00Z])
+      serve(page: "<p>pils</p><p>open 12:00-22:00</p>")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(HoursTestSource, @now), @now) end)
+
+      refute log =~ "Read hours_test's hours"
+      assert {:ok, _hours, read_at} = HoursOfOperation.latest("hours_test")
+      assert DateTime.compare(read_at, @now) == :eq
+    end
+
     test "logs that the venue is closed, until when, and when it'll poll next" do
       :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
 

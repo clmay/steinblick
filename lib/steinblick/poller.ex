@@ -181,12 +181,14 @@ defmodule Steinblick.Poller do
   defp hours_on_taplist?(source),
     do: hours?(source) and source.hours_url() == source.taplist_url()
 
-  # Reads the hours from a page already fetched. If they can't be read, the
-  # hours known before are kept, and the next poll tries again.
+  # Reads the hours from a page already fetched, and logs them if they
+  # changed. If they can't be read, the hours known before are kept, and the
+  # next poll tries again.
   defp remember_hours(source, html, read_at) do
     with {:ok, hours} <- source.parse_hours(html),
+         before = known_hours(source.id()),
          :ok <- HoursOfOperation.record(source.id(), hours, read_at) do
-      :ok
+      log_hours(source, before, hours)
     else
       :error ->
         Logger.warning("Can't read #{source.id()}'s hours from #{source.hours_url()}")
@@ -194,6 +196,14 @@ defmodule Steinblick.Poller do
       {:error, exception} ->
         Logger.warning("Can't record #{source.id()}'s hours: " <> Exception.message(exception))
     end
+  end
+
+  defp log_hours(source, nil, hours),
+    do: Logger.info("Read #{source.id()}'s hours: #{HoursOfOperation.describe(hours)}")
+
+  defp log_hours(source, {before, _read_at}, hours) do
+    with news when is_binary(news) <- HoursOfOperation.describe_changes(before, hours),
+         do: Logger.info("Read #{source.id()}'s hours: #{news}")
   end
 
   defp known_hours(source_id) do
