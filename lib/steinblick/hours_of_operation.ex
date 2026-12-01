@@ -61,6 +61,48 @@ defmodule Steinblick.HoursOfOperation do
     exception -> {:error, exception}
   end
 
+  @days ~w(Mon Tue Wed Thu Fri Sat Sun)
+
+  @doc """
+  Describes `hours` for the log, a week from Monday, grouping days in a row
+  that keep the same hours: "Mon–Thu 12:00pm–10:00pm, Fri closed, …".
+  """
+  @spec describe(Source.hours()) :: String.t()
+  def describe(hours) do
+    1..7
+    |> Enum.chunk_by(&hours[&1])
+    |> Enum.map_join(", ", fn days ->
+      "#{day_range(days)} #{span(hours[hd(days)])}"
+    end)
+  end
+
+  @doc """
+  Describes, for the log, each day whose hours differ from `before` to `now`,
+  as they are and as they were, or returns `nil` if none do.
+  """
+  @spec describe_changes(Source.hours(), Source.hours()) :: String.t() | nil
+  def describe_changes(before, now) do
+    case Enum.reject(1..7, &(before[&1] == now[&1])) do
+      [] ->
+        nil
+
+      days ->
+        Enum.map_join(days, "; ", fn day ->
+          "#{day_name(day)} #{span(now[day])}, was #{span(before[day])}"
+        end)
+    end
+  end
+
+  defp day_range([day]), do: day_name(day)
+  defp day_range(days), do: "#{day_name(hd(days))}–#{day_name(List.last(days))}"
+
+  defp day_name(day), do: Enum.at(@days, day - 1)
+
+  defp span(nil), do: "closed"
+  defp span({open, close}), do: "#{clock(open)}–#{clock(close)}"
+
+  defp clock(time), do: Calendar.strftime(time, "%-I:%M%P")
+
   # The column keeps microseconds; any time given is stored as it is.
   defp microseconds(%DateTime{microsecond: {value, _precision}} = datetime),
     do: %{datetime | microsecond: {value, 6}}
