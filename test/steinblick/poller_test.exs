@@ -2,7 +2,10 @@ defmodule Steinblick.PollerTest do
   use Steinblick.DataCase
 
   alias Steinblick.Archive.Check
-  alias Steinblick.{HTTP, Poller, TestSource}
+  alias Steinblick.{HTTP, Poller, RateLimit, TestSource}
+  alias Steinblick.RateLimit.Slot
+
+  import ExUnit.CaptureLog
 
   @day_ms 24 * 60 * 60 * 1000
 
@@ -112,6 +115,7 @@ defmodule Steinblick.PollerTest do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
       {_delay, state} = Poller.poll(Poller.new(TestSource))
 
+      free_slot()
       serve(robots: :forbidden, page: "<p>pils</p>")
 
       assert {120_000, _state} = Poller.poll(state)
@@ -122,9 +126,52 @@ defmodule Steinblick.PollerTest do
       {_delay, state} = Poller.poll(Poller.new(TestSource))
       stale = %{state | robots_fetched_at: state.robots_fetched_at - @day_ms}
 
+      free_slot()
       serve(robots: "User-agent: *\nCrawl-delay: 300\n", page: "<p>pils</p>")
 
       assert {300_000, _state} = Poller.poll(stale)
+    end
+  end
+
+  describe "poll/1 and the site's request slot" do
+    test "makes no request while the site's slot is held" do
+      :ok = RateLimit.claim("example.com", 300_000)
+      serve(robots: :forbidden, page: :forbidden)
+
+      assert {wait_ms, _state} = Poller.poll(Poller.new(TestSource))
+      assert wait_ms in 299_000..300_000
+      assert Repo.aggregate(Check, :count) == 0
+    end
+
+    test "holds the site's slot for the crawl delay" do
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
+
+      Poller.poll(Poller.new(TestSource))
+
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
+      assert wait_ms in 119_000..120_000
+    end
+
+    test "holds the site's slot for as long as the server asks" do
+      serve(page: {503, "300"})
+
+      Poller.poll(Poller.new(TestSource))
+
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "makes no request, and logs why, when the slot can't be claimed" do
+      Repo.query!("DROP TABLE request_slots")
+      serve(robots: :forbidden, page: :forbidden)
+
+      log =
+        capture_log(fn ->
+          assert {60_000, _state} = Poller.poll(Poller.new(TestSource))
+        end)
+
+      assert log =~ "example.com"
+      assert Repo.aggregate(Check, :count) == 0
     end
   end
 
@@ -154,6 +201,7 @@ defmodule Steinblick.PollerTest do
       pid = start_supervised!({Poller, TestSource})
       _ = :sys.get_state(pid)
 
+      free_slot()
       send(pid, :poll)
       _ = :sys.get_state(pid)
 
@@ -164,6 +212,8 @@ defmodule Steinblick.PollerTest do
       assert Poller.child_spec(TestSource).id != Poller.child_spec(OtherSource).id
     end
   end
+
+  defp free_slot, do: Repo.delete_all(Slot)
 
   defp last_check, do: Check |> last(:id) |> Repo.one()
 
