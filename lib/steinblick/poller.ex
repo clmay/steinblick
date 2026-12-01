@@ -84,8 +84,9 @@ defmodule Steinblick.Poller do
 
     case RateLimit.claim(host, claim_delay(state)) do
       :ok ->
-        {delay, state} = poll_claimed(state)
+        {delay, state, check} = poll_claimed(state)
         hold_slot(host, delay)
+        log_poll(source, check, delay)
         {delay, state}
 
       {:wait, wait_ms} ->
@@ -103,11 +104,12 @@ defmodule Steinblick.Poller do
   defp poll_claimed(state) do
     case with_robots(state) do
       {:ok, state} ->
-        {poll_page(state), state}
+        {delay, check} = poll_page(state)
+        {delay, state, check}
 
       {:error, reason} ->
-        record_failure(state.source, {:robots_txt, reason})
-        {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}}
+        check = record_failure(state.source, {:robots_txt, reason})
+        {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}, check}
     end
   end
 
@@ -131,7 +133,7 @@ defmodule Steinblick.Poller do
   defp archive_page(source, html) do
     case parse(source, html) do
       {:ok, []} -> record_failure(source, :no_taps, html)
-      {:ok, taps} -> {:ok, _check} = Archive.record_success(source.id(), html, taps)
+      {:ok, taps} -> source.id() |> Archive.record_success(html, taps) |> unwrap!()
       {:error, message} -> record_failure(source, {:unparsable, message}, html)
     end
   end
@@ -164,23 +166,27 @@ defmodule Steinblick.Poller do
 
     if RobotsTxt.allowed?(robots, @agent, url) do
       case HTTP.get(url) do
-        {:ok, html} ->
-          archive_page(source, html)
-          delay(robots)
-
-        {:error, reason} ->
-          record_failure(source, reason)
-          wait(robots, reason)
+        {:ok, html} -> {delay(robots), archive_page(source, html)}
+        {:error, reason} -> {wait(robots, reason), record_failure(source, reason)}
       end
     else
-      record_failure(source, :disallowed)
-      delay(robots)
+      {delay(robots), record_failure(source, :disallowed)}
     end
   end
 
-  defp record_failure(source, reason, html \\ nil) do
-    {:ok, _check} = Archive.record_failure(source.id(), reason, html)
+  defp log_poll(source, %Archive.Check{result: result, error: error}, delay) do
+    found = if error, do: "#{result} #{error}", else: "#{result}"
+
+    Logger.info("Polled #{source.id()}: #{found}, next poll in #{div(delay, 1000)}s")
   end
+
+  defp record_failure(source, reason, html \\ nil) do
+    source.id() |> Archive.record_failure(reason, html) |> unwrap!()
+  end
+
+  # If archiving fails, crash: the slot was claimed first, so the restarted
+  # poller can't poll the site any sooner.
+  defp unwrap!({:ok, check}), do: check
 
   defp wait(robots, reason) do
     base = if robots, do: delay(robots), else: @floor_ms
