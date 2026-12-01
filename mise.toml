@@ -2,3 +2,4 @@
 cocogitto = "7.0.0"
 elixir = "1.20.5-otp-29"
 erlang = "29.1.2"
+flyctl = "0.5.19"
