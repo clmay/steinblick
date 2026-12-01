@@ -263,6 +263,16 @@ defmodule Steinblick.RFC9309Test do
       assert Robots.fetch("https://example.com/taps") == {:error, {:status, 302, nil}}
     end
 
+    test "a 3xx that isn't a redirect, Location or not, makes the file unreachable" do
+      Req.Test.stub(HTTP, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "/elsewhere")
+        |> Plug.Conn.send_resp(300, "")
+      end)
+
+      assert Robots.fetch("https://example.com/taps") == {:error, {:status, 300, nil}}
+    end
+
     test "more than five redirects make the file unavailable (MAY)" do
       Req.Test.stub(HTTP, &redirect(&1, "/robots.txt"))
 
