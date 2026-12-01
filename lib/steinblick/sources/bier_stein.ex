@@ -19,6 +19,23 @@ defmodule Steinblick.Sources.BierStein do
   }
 
   @impl true
+  def describe_tap(tap) do
+    {tap["number"],
+     beer: Enum.join([tap["brewery"], tap["beer"]], " ") <> origin(tap["origin"]),
+     style: tap["description"],
+     abv: tap["abv"] && "#{tap["abv"]}%",
+     prices: Enum.map_join(tap["prices"], ", ", &price/1),
+     fill: "#{tap["fill_percent"]}% full"}
+  end
+
+  defp origin(nil), do: ""
+  defp origin(origin), do: " (#{origin})"
+
+  defp price(%{"price_cents" => cents, "size" => size}) do
+    "$#{div(cents, 100)}.#{cents |> rem(100) |> Integer.to_string() |> String.pad_leading(2, "0")} #{size}"
+  end
+
+  @impl true
   def hours_url, do: @taplist_url
 
   @impl true

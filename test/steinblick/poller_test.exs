@@ -463,11 +463,32 @@ defmodule Steinblick.PollerTest do
       state = robots_fetched(TestSource)
 
       log = capture_log(fn -> Poller.poll(state, @now) end)
-      assert log =~ "Fetched test's tap list: changed; next poll of test at 3:01pm (in 1m)"
+      assert log =~ "Fetched test's tap list: 1 change; next poll of test at 3:01pm (in 1m)"
 
       free_slot()
       log = capture_log(fn -> Poller.poll(state, @now) end)
       assert log =~ "Fetched test's tap list: unchanged; next poll of test at 3:01pm (in 1m)"
+    end
+
+    test "logs each tap that changed, after the poll" do
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(TestSource)
+      Poller.poll(state, @now)
+
+      free_slot()
+      serve(page: "<p>lager</p>")
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+
+      assert log =~
+               ~r/Fetched test's tap list: 1 change; next poll .*\n.*  Tap 1: now <p>lager<\/p>, 100% full; was <p>pils<\/p>/
+    end
+
+    test "logs only that the tap list changed, for a source that can't describe its taps" do
+      serve(page: "<p>pils</p>")
+
+      log = capture_log(fn -> Poller.poll(robots_fetched(SeparateHoursTestSource), @now) end)
+
+      assert log =~ "Fetched separate_hours_test's tap list: changed; next poll"
     end
 
     test "logs a tap list with no taps" do

@@ -7,6 +7,36 @@ defmodule Steinblick.Sources.BierSteinTest do
     %{taps: BierStein.parse(File.read!("test/fixtures/bier_stein.html"))}
   end
 
+  describe "describe_tap/1" do
+    test "gives the tap's number, then what's on it and the rest, as stored", %{taps: taps} do
+      [_first, second | _rest] = taps |> JSON.encode!() |> JSON.decode!()
+
+      assert BierStein.describe_tap(second) ==
+               {2,
+                beer: "Grains of Wrath Papermaker (Camas, WA)",
+                style: "Pale Ale",
+                abv: "5.8%",
+                prices: "$2.25 4.5oz, $7.25 .5L, $6.00 16oz To Go",
+                fill: "36% full"}
+    end
+
+    test "leaves out an origin or ABV the page doesn't give" do
+      tap = %{
+        "abv" => nil,
+        "beer" => "Pils",
+        "brewery" => "Somebody",
+        "description" => "Pilsner",
+        "fill_percent" => 100,
+        "number" => 9,
+        "origin" => nil,
+        "prices" => []
+      }
+
+      assert {9, beer: "Somebody Pils", style: "Pilsner", abv: nil, prices: "", fill: "100% full"} =
+               BierStein.describe_tap(tap)
+    end
+  end
+
   describe "hours_url/0" do
     test "is the tap list page, which lists the hours too" do
       assert BierStein.hours_url() == BierStein.taplist_url()

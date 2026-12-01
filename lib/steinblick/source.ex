@@ -30,6 +30,13 @@ defmodule Steinblick.Source do
   @callback parse(html :: String.t()) :: [map()]
 
   @doc """
+  Describes a tap, as `parse/1` gives it once stored (with string keys), for
+  the log: its number, then what's on it and the rest, as labelled text. The
+  first part names what's on the tap; a part the page doesn't give is `nil`.
+  """
+  @callback describe_tap(tap :: map()) :: {term(), keyword(String.t() | nil)}
+
+  @doc """
   Returns the public address of the page that lists the venue's hours of
   operation. If that's the tap list page, the hours come with every poll at no
   extra cost.
@@ -52,5 +59,5 @@ defmodule Steinblick.Source do
   """
   @callback taplist_url() :: String.t()
 
-  @optional_callbacks hours_url: 0, parse_hours: 1, time_zone: 0
+  @optional_callbacks describe_tap: 1, hours_url: 0, parse_hours: 1, time_zone: 0
 end

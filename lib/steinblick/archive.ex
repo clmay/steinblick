@@ -56,6 +56,15 @@ defmodule Steinblick.Archive do
     end)
   end
 
+  @doc """
+  Returns the taps of `source`'s latest snapshot, as stored (with string
+  keys), or `nil` if it has none yet.
+  """
+  @spec latest_taps(String.t()) :: [map()] | nil
+  def latest_taps(source) do
+    with %Snapshot{taps: taps} <- latest_snapshot(source), do: taps
+  end
+
   defp hash(taps) do
     :sha256
     |> :crypto.hash(:erlang.term_to_binary(taps, [:deterministic]))
