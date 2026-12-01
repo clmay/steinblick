@@ -17,11 +17,15 @@ defmodule Steinblick.Poller do
   @agent "steinblick"
   @floor_ms 60_000
   @margin_interval_ms 10 * 60 * 1000
+  @hours_max_age_s 24 * 60 * 60
   @robots_max_age_ms 24 * 60 * 60 * 1000
 
-  defstruct [:robots, :robots_fetched_at, :source]
+  # `read_hours_at` is set only during a poll that's due to read the venue's
+  # hours of operation, as the time they're read.
+  defstruct [:read_hours_at, :robots, :robots_fetched_at, :source]
 
   @type t() :: %__MODULE__{
+          read_hours_at: DateTime.t() | nil,
           robots: RobotsTxt.t() | nil,
           robots_fetched_at: integer() | nil,
           source: module()
@@ -85,14 +89,17 @@ defmodule Steinblick.Poller do
   """
   @spec poll(t(), DateTime.t()) :: {pos_integer(), t()}
   def poll(%__MODULE__{source: source} = state, now \\ DateTime.utc_now()) do
-    case schedule(source, now) do
-      {:closed, wait_ms} ->
-        Logger.info("Not polling #{source.id()}: closed, next poll in #{div(wait_ms, 1000)}s")
+    known = if hours?(source), do: known_hours(source.id())
+
+    case schedule(source, known, now) do
+      {:closed, wait_ms, opens_at} ->
+        log_closed(source, wait_ms, opens_at, now)
         {wait_ms, state}
 
       status ->
+        state = %{state | read_hours_at: if(hours_due?(source, known, now), do: now)}
         {delay, state} = poll_open(state)
-        {after_status(delay, status), state}
+        {after_status(delay, status), %{state | read_hours_at: nil}}
     end
   end
 
@@ -127,18 +134,67 @@ defmodule Steinblick.Poller do
 
   # A source with hours of operation is polled around the hours it last read;
   # one without, or whose hours aren't known yet, at any hour.
-  defp schedule(source, now) do
-    if Code.ensure_loaded?(source) and function_exported?(source, :time_zone, 0) do
-      source.id() |> known_hours() |> Schedule.status(source.time_zone(), now)
+  defp schedule(source, known, now) do
+    if hours?(source) do
+      hours = with {hours, _read_at} <- known, do: hours
+      Schedule.status(hours, source.time_zone(), now)
     else
       :open
     end
   end
 
+  # Hours are read again once a day, however often the page they're on is
+  # fetched, and on the first poll that can if none are known.
+  defp hours_due?(source, known, now) do
+    hours?(source) and
+      case known do
+        nil -> true
+        {_hours, read_at} -> DateTime.diff(now, read_at) >= @hours_max_age_s
+      end
+  end
+
+  # The wait is in whole milliseconds, so `now` plus the wait can fall just
+  # short of the minute the next poll is due; show it to the nearest minute.
+  defp log_closed(source, wait_ms, opens_at, now) do
+    next_poll =
+      now
+      |> DateTime.add(wait_ms + 30_000, :millisecond)
+      |> DateTime.shift_zone!(source.time_zone())
+
+    Logger.info(
+      "Not polling #{source.id()}: closed until #{clock(opens_at)}; " <>
+        "next poll at #{clock(next_poll)} (in #{div(wait_ms, 3_600_000)}h " <>
+        "#{wait_ms |> rem(3_600_000) |> div(60_000)}m)"
+    )
+  end
+
+  defp clock(datetime), do: Calendar.strftime(datetime, "%-I:%M%P")
+
+  defp hours?(source),
+    do: Code.ensure_loaded?(source) and function_exported?(source, :hours_url, 0)
+
+  defp hours_on_taplist?(source),
+    do: hours?(source) and source.hours_url() == source.taplist_url()
+
+  # Reads the hours from a page already fetched. If they can't be read, the
+  # hours known before are kept, and the next poll tries again.
+  defp remember_hours(source, html, read_at) do
+    with {:ok, hours} <- source.parse_hours(html),
+         :ok <- HoursOfOperation.record(source.id(), hours, read_at) do
+      :ok
+    else
+      :error ->
+        Logger.warning("Can't read #{source.id()}'s hours from #{source.hours_url()}")
+
+      {:error, exception} ->
+        Logger.warning("Can't record #{source.id()}'s hours: " <> Exception.message(exception))
+    end
+  end
+
   defp known_hours(source_id) do
     case HoursOfOperation.latest(source_id) do
-      {:ok, hours} ->
-        hours
+      {:ok, hours, read_at} ->
+        {hours, read_at}
 
       :none ->
         nil
@@ -219,17 +275,24 @@ defmodule Steinblick.Poller do
     exception -> {:error, Exception.message(exception)}
   end
 
-  defp poll_page(%__MODULE__{robots: robots, source: source}) do
+  defp poll_page(%__MODULE__{read_hours_at: read_hours_at, robots: robots, source: source}) do
     url = source.taplist_url()
 
     if RobotsTxt.allowed?(robots, @agent, url) do
       case HTTP.get(url) do
-        {:ok, html} -> {delay(robots), archive_page(source, html)}
+        {:ok, html} -> {delay(robots), archive_fetched(source, html, read_hours_at)}
         {:error, reason} -> {wait(robots, reason), record_failure(source, reason)}
       end
     else
       {delay(robots), record_failure(source, :disallowed)}
     end
+  end
+
+  # Archives the taps first, so that hours can never get in their way.
+  defp archive_fetched(source, html, read_hours_at) do
+    check = archive_page(source, html)
+    if read_hours_at && hours_on_taplist?(source), do: remember_hours(source, html, read_hours_at)
+    check
   end
 
   defp log_poll(source, %Archive.Check{result: result, error: error}, delay) do

@@ -1,6 +1,9 @@
 defmodule Steinblick.PollerTest do
   use Steinblick.DataCase
 
+  # Show a test's log only if it fails.
+  @moduletag :capture_log
+
   alias Steinblick.Archive.Check
   alias Steinblick.{HoursOfOperation, HoursTestSource, HTTP, Poller, RateLimit, TestSource}
   alias Steinblick.RateLimit.Slot
@@ -9,6 +12,7 @@ defmodule Steinblick.PollerTest do
 
   @day_ms 24 * 60 * 60 * 1000
   @hour_ms 60 * 60 * 1000
+  @monday_hours %{1 => {~T[12:00:00], ~T[22:00:00]}}
 
   describe "delay/1" do
     test "is 60 seconds when the file sets no delay" do
@@ -194,7 +198,7 @@ defmodule Steinblick.PollerTest do
   describe "poll/2 and hours of operation" do
     # Monday 30 November 2026: open 12:00–22:00 UTC, margins 11:00–12:00 and 22:00–23:00.
     setup do
-      :ok = HoursOfOperation.record("hours_test", %{1 => {~T[12:00:00], ~T[22:00:00]}})
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
     end
 
     test "makes no request, and records nothing, while the venue is closed" do
@@ -260,6 +264,59 @@ defmodule Steinblick.PollerTest do
     end
   end
 
+  describe "poll/2 reading hours of operation" do
+    # Monday 30 November 2026, 3pm UTC: open whichever hours are known.
+    @now ~U[2026-11-30 15:00:00Z]
+
+    test "reads the hours from the tap list page when none are known" do
+      serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
+
+      Poller.poll(Poller.new(HoursTestSource), @now)
+
+      assert {:ok, hours, read_at} = HoursOfOperation.latest("hours_test")
+      assert hours[1] == {~T[10:00:00], ~T[20:00:00]}
+      assert DateTime.compare(read_at, @now) == :eq
+    end
+
+    test "doesn't read them again within a day, however often it polls" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -23, :hour))
+      serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
+
+      Poller.poll(Poller.new(HoursTestSource), @now)
+
+      assert {:ok, @monday_hours, _read_at} = HoursOfOperation.latest("hours_test")
+    end
+
+    test "reads them again once they're a day old" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -25, :hour))
+      serve(page: "<p>pils</p><p>open 10:00-20:00</p>")
+
+      Poller.poll(Poller.new(HoursTestSource), @now)
+
+      assert {:ok, hours, _read_at} = HoursOfOperation.latest("hours_test")
+      assert hours[1] == {~T[10:00:00], ~T[20:00:00]}
+    end
+
+    test "keeps the hours it knew, and says so, when the page lists none it can read" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, DateTime.add(@now, -25, :hour))
+      serve(page: "<p>pils</p>")
+
+      log = capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+
+      assert log =~ "Can't read hours_test's hours"
+      assert {:ok, @monday_hours, _read_at} = HoursOfOperation.latest("hours_test")
+    end
+
+    test "still archives the taps when the hours can't be stored" do
+      Repo.query!("DROP TABLE hours_of_operation")
+      serve(page: "<p>pils</p><p>open 12:00-22:00</p>")
+
+      capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+
+      assert %Check{result: :changed, source: "hours_test"} = last_check()
+    end
+  end
+
   describe "poll/1 logging" do
     # Tests log warnings and up; let the poller's info through, just here.
     setup do
@@ -283,15 +340,27 @@ defmodule Steinblick.PollerTest do
       assert log =~ "Polled test: error {:status, 503, 300}, next poll in 300s"
     end
 
-    test "logs that the venue is closed, and when it'll poll next" do
-      :ok = HoursOfOperation.record("hours_test", %{1 => {~T[12:00:00], ~T[22:00:00]}})
+    test "logs that the venue is closed, until when, and when it'll poll next" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
 
       log =
         capture_log(fn ->
           Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
         end)
 
-      assert log =~ "Not polling hours_test: closed, next poll in 28800s"
+      assert log =~
+               "Not polling hours_test: closed until 12:00pm; next poll at 11:00am (in 8h 0m)"
+    end
+
+    test "gives the next poll's time to the minute, however far into a second it is" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+
+      log =
+        capture_log(fn ->
+          Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00.654321Z])
+        end)
+
+      assert log =~ "next poll at 11:00am"
     end
   end
 
