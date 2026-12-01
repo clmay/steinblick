@@ -161,6 +161,21 @@ defmodule Steinblick.PollerTest do
       assert wait_ms in 299_000..300_000
     end
 
+    test "holds the site's slot for its crawl delay even if the poll then crashes" do
+      Req.Test.stub(HTTP, fn
+        %{request_path: "/robots.txt"} = conn ->
+          Plug.Conn.send_resp(conn, 200, "User-agent: *\nCrawl-delay: 120\n")
+
+        _conn ->
+          raise "crashed while fetching the tap page"
+      end)
+
+      assert_raise RuntimeError, fn -> Poller.poll(Poller.new(TestSource)) end
+
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 0)
+      assert wait_ms in 119_000..120_000
+    end
+
     test "makes no request, and logs why, when the slot can't be claimed" do
       Repo.query!("DROP TABLE request_slots")
       serve(robots: :forbidden, page: :forbidden)

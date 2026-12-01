@@ -147,6 +147,16 @@ defmodule Steinblick.Poller do
   defp fresh?(%__MODULE__{robots_fetched_at: fetched_at}),
     do: now() - fetched_at < @robots_max_age_ms
 
+  # Stores the crawl delay before the page is fetched, so even if this poll
+  # crashes, the next one (after a restart, say) waits as long as the site asks.
+  defp remember_delay(source, robots) do
+    host = URI.parse(source.url()).host
+
+    with {:error, exception} <- RateLimit.set_delay(host, delay(robots)) do
+      Logger.warning("Can't record #{host}'s crawl delay: " <> Exception.message(exception))
+    end
+  end
+
   defp hold_slot(host, delay) do
     with {:error, exception} <- RateLimit.defer(host, delay) do
       Logger.warning("Can't hold #{host}'s request slot: " <> Exception.message(exception))
@@ -202,6 +212,7 @@ defmodule Steinblick.Poller do
       {:ok, state}
     else
       with {:ok, robots} <- Robots.fetch(state.source.url()) do
+        remember_delay(state.source, robots)
         {:ok, %{state | robots: robots, robots_fetched_at: now()}}
       end
     end
