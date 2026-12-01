@@ -21,8 +21,12 @@ Steinblick follows every site's `robots.txt`
 - It reads `robots.txt` before it first polls a site, and again at least once a
   day, and never fetches a page it disallows. If `robots.txt` can't be reached,
   it fetches nothing else until it can.
-- It polls each site at most once a minute, or less often if the site's
-  `Crawl-delay` asks for longer.
+- If a venue lists its hours of operation, it polls only while the venue is
+  open, and in the hour before it opens and the hour after it closes: at most
+  once a minute while it's open, and every 10 minutes in the hours on either
+  side. It reads the hours from the venue's own page, at most once a day. Until
+  it knows them, it polls at most once a minute at any hour.
+- It never polls more often than the site's `Crawl-delay` allows.
 - It waits as long as a `Retry-After` header asks.
 - It records when it may next contact each site, so restarting or crashing
   never makes it poll sooner.
@@ -39,6 +43,7 @@ If you'd like it to slow down or stop, please
   taps whenever the taps change
 - [x] Reading and following each site's `robots.txt`
 - [x] Polling on a schedule
+- [x] Polling only around each venue's hours of operation
 - [ ] Tap history (on and off tap) and fill-level history
 - [ ] An API and apps
 - [ ] Other venues
