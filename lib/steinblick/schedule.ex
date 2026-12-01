@@ -11,9 +11,11 @@ defmodule Steinblick.Schedule do
 
   @typedoc """
   Where `now` falls: open, in a margin (with the milliseconds until it ends),
-  or closed (with the milliseconds until the next margin begins).
+  or closed (with the milliseconds until the next margin begins, and when the
+  venue next opens, in its local time).
   """
-  @type status() :: :open | {:margin, non_neg_integer()} | {:closed, pos_integer()}
+  @type status() ::
+          :open | {:margin, non_neg_integer()} | {:closed, pos_integer(), DateTime.t()}
 
   @doc """
   Returns where `now` falls for a venue with `hours`, in `time_zone`.
@@ -38,7 +40,8 @@ defmodule Steinblick.Schedule do
         {:margin, DateTime.diff(margin_end, now, :millisecond)}
 
       true ->
-        {:closed, windows |> next_from(now) |> DateTime.diff(now, :millisecond)}
+        next = next_window(windows, now)
+        {:closed, DateTime.diff(next.from, now, :millisecond), next.open}
     end
   end
 
@@ -53,11 +56,10 @@ defmodule Steinblick.Schedule do
         do: window(date, open, close, time_zone)
   end
 
-  defp next_from(windows, now) do
+  defp next_window(windows, now) do
     windows
-    |> Enum.map(& &1.from)
-    |> Enum.filter(&before?(now, &1))
-    |> Enum.min(DateTime)
+    |> Enum.filter(&before?(now, &1.from))
+    |> Enum.min_by(& &1.from, DateTime)
   end
 
   defp before?(a, b), do: DateTime.compare(a, b) == :lt

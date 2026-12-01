@@ -14,24 +14,29 @@ defmodule Steinblick.HoursOfOperation do
   alias Steinblick.Source
 
   @doc """
-  Returns the hours last recorded for `source_id`, or `:none` if none have
-  been yet.
+  Returns the hours last recorded for `source_id`, and when they were read, or
+  `:none` if none have been yet.
   """
-  @spec latest(String.t()) :: {:ok, Source.hours()} | :none | {:error, Exception.t()}
+  @spec latest(String.t()) ::
+          {:ok, Source.hours(), DateTime.t()} | :none | {:error, Exception.t()}
   def latest(source_id) do
-    case Listing |> where(source: ^source_id) |> select([l], l.hours) |> Repo.one() do
+    case Listing
+         |> where(source: ^source_id)
+         |> select([l], {l.hours, l.read_at})
+         |> Repo.one() do
       nil -> :none
-      hours -> {:ok, decode(hours)}
+      {hours, read_at} -> {:ok, decode(hours), read_at}
     end
   rescue
     exception -> {:error, exception}
   end
 
   @doc """
-  Records `hours` as the ones last read for `source_id`, replacing any before.
+  Records `hours` as the ones read for `source_id` at `read_at`, replacing any
+  before.
   """
-  @spec record(String.t(), Source.hours()) :: :ok | {:error, Exception.t()}
-  def record(source_id, hours) do
+  @spec record(String.t(), Source.hours(), DateTime.t()) :: :ok | {:error, Exception.t()}
+  def record(source_id, hours, read_at) do
     now = DateTime.utc_now()
 
     # insert_all sets no timestamps itself; an update keeps `inserted_at`.
@@ -42,7 +47,7 @@ defmodule Steinblick.HoursOfOperation do
           %{
             hours: encode(hours),
             inserted_at: now,
-            read_at: now,
+            read_at: microseconds(read_at),
             source: source_id,
             updated_at: now
           }
@@ -55,6 +60,10 @@ defmodule Steinblick.HoursOfOperation do
   rescue
     exception -> {:error, exception}
   end
+
+  # The column keeps microseconds; any time given is stored as it is.
+  defp microseconds(%DateTime{microsecond: {value, _precision}} = datetime),
+    do: %{datetime | microsecond: {value, 6}}
 
   defp decode(hours) do
     Map.new(hours, fn {weekday, [open, close]} ->

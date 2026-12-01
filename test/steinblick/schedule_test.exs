@@ -18,6 +18,8 @@ defmodule Steinblick.ScheduleTest do
 
   @hour_ms 60 * 60 * 1000
 
+  defp opens(date, time), do: DateTime.new!(date, time, @tz)
+
   describe "status/3" do
     test "is open, any time, when no hours are known" do
       # Monday 3am PST
@@ -42,9 +44,10 @@ defmodule Steinblick.ScheduleTest do
       assert Schedule.status(@hours, @tz, ~U[2026-11-30 19:59:59Z]) == {:margin, 1000}
     end
 
-    test "is closed just before that, until the margin begins" do
+    test "is closed just before that, until the margin begins, saying when it opens" do
       # Monday 10:59:59am PST
-      assert Schedule.status(@hours, @tz, ~U[2026-11-30 18:59:59Z]) == {:closed, 1000}
+      assert Schedule.status(@hours, @tz, ~U[2026-11-30 18:59:59Z]) ==
+               {:closed, 1000, opens(~D[2026-11-30], ~T[12:00:00])}
     end
 
     test "is in the margin after closing, until exactly an hour after" do
@@ -56,7 +59,7 @@ defmodule Steinblick.ScheduleTest do
     test "is closed after that, until an hour before the next day's opening" do
       # Monday 11:00:01pm PST, until Tuesday 11am PST
       assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:01Z]) ==
-               {:closed, 12 * @hour_ms - 1000}
+               {:closed, 12 * @hour_ms - 1000, opens(~D[2026-12-01], ~T[12:00:00])}
     end
 
     test "carries the margin past midnight when the hour after closing runs into it" do
@@ -64,7 +67,7 @@ defmodule Steinblick.ScheduleTest do
       assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:00:00Z]) == {:margin, 0}
 
       assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:00:01Z]) ==
-               {:closed, 11 * @hour_ms - 1000}
+               {:closed, 11 * @hour_ms - 1000, opens(~D[2026-12-05], ~T[12:00:00])}
     end
 
     test "reads a closing time earlier than the opening time as after midnight" do
@@ -80,17 +83,19 @@ defmodule Steinblick.ScheduleTest do
 
       # Monday 11:00:01pm PST, until Wednesday 11am PST
       assert Schedule.status(no_tuesday, @tz, ~U[2026-12-01 07:00:01Z]) ==
-               {:closed, 36 * @hour_ms - 1000}
+               {:closed, 36 * @hour_ms - 1000, opens(~D[2026-12-02], ~T[12:00:00])}
     end
 
     test "follows the change to daylight saving time" do
       # Sunday March 8, 3am PDT (just after the change), until 11am PDT: 8 hours, not 9
-      assert Schedule.status(@hours, @tz, ~U[2026-03-08 10:00:00Z]) == {:closed, 8 * @hour_ms}
+      assert Schedule.status(@hours, @tz, ~U[2026-03-08 10:00:00Z]) ==
+               {:closed, 8 * @hour_ms, opens(~D[2026-03-08], ~T[12:00:00])}
     end
 
     test "follows the change back to standard time" do
       # Sunday November 1, 3am PST (just after the change), until 11am PST: 8 hours, not 7
-      assert Schedule.status(@hours, @tz, ~U[2026-11-01 11:00:00Z]) == {:closed, 8 * @hour_ms}
+      assert Schedule.status(@hours, @tz, ~U[2026-11-01 11:00:00Z]) ==
+               {:closed, 8 * @hour_ms, opens(~D[2026-11-01], ~T[12:00:00])}
     end
   end
 end
