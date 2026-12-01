@@ -10,6 +10,8 @@ defmodule Steinblick.Schedule do
   @margin_s 60 * 60
   @mark_ms 10 * 60 * 1000
   @last_mark_grace_ms 60 * 1000
+  @minute_us 60 * 1_000_000
+  @mark_us 10 * 60 * 1_000_000
 
   @typedoc """
   Where `now` falls in the venue's day, with times in its local time:
@@ -73,6 +75,94 @@ defmodule Steinblick.Schedule do
       true ->
         next = next_window(windows, now)
         {:closed, DateTime.diff(next.from, now, :millisecond), next.open}
+    end
+  end
+
+  @doc """
+  Returns the first scheduled check after `since`, for a venue with `hours`
+  in `time_zone`.
+
+  Checks are every 10 minutes in the hour before opening, from an hour before
+  until opening; every minute while open, from opening time until closing
+  time; and every 10 minutes in the hour after closing, from closing time
+  until an hour after, both included. There are none otherwise. With no hours
+  known (`nil`), or none listed (`%{}`), it's every minute, on the minute.
+
+  Pass the time the last check was due, or started: a check that started late
+  doesn't move the ones after it. The time comes back in UTC.
+  """
+  @spec next_check(Source.hours() | nil, String.t(), DateTime.t()) :: DateTime.t()
+  def next_check(hours, _time_zone, since) when hours == nil or map_size(hours) == 0 do
+    minute = %{since | second: 0, microsecond: {0, 0}}
+    DateTime.add(minute, 60, :second)
+  end
+
+  def next_check(hours, time_zone, since) do
+    hours
+    |> windows(time_zone, since)
+    |> Enum.flat_map(fn w ->
+      [
+        {w.from, @mark_us, w.open, :exclusive},
+        {w.open, @minute_us, w.close, :exclusive},
+        {w.close, @mark_us, w.to, :inclusive}
+      ]
+    end)
+    |> Enum.flat_map(&next_in(&1, since))
+    |> Enum.min(DateTime)
+    |> DateTime.shift_zone!("Etc/UTC")
+    |> DateTime.truncate(:second)
+  end
+
+  # The first check after `since` in a run of checks every `step` from `start`
+  # until `finish`, if there's one.
+  defp next_in({start, step, finish, ends}, since) do
+    elapsed = DateTime.diff(since, start, :microsecond)
+    count = if elapsed < 0, do: 0, else: div(elapsed, step) + 1
+    check = DateTime.add(start, count * step, :microsecond)
+
+    case DateTime.compare(check, finish) do
+      :lt -> [check]
+      :eq when ends == :inclusive -> [check]
+      _later -> []
+    end
+  end
+
+  @doc """
+  Returns the part of the day `at` is in, for a venue with `hours` in
+  `time_zone`, with times in its local time:
+
+    * `{:before_opening, opens_at}`, in the hour before it opens
+    * `{:open, closes_at}`, while it's open, or `{:open, nil}` at any hour
+      when its hours aren't known
+    * `{:after_closing, closed_at, ends_at}`, in the hour after it closed,
+      both ends included
+    * `{:closed, opens_at}`, otherwise
+
+  Before opening wins over after closing when the venue reopens within an
+  hour of closing.
+  """
+  @spec period(Source.hours() | nil, String.t(), DateTime.t()) ::
+          {:before_opening, DateTime.t()}
+          | {:open, DateTime.t() | nil}
+          | {:after_closing, DateTime.t(), DateTime.t()}
+          | {:closed, DateTime.t()}
+  def period(hours, _time_zone, _at) when hours == nil or map_size(hours) == 0, do: {:open, nil}
+
+  def period(hours, time_zone, at) do
+    windows = windows(hours, time_zone, at)
+
+    cond do
+      w = Enum.find(windows, &(not before?(at, &1.open) and before?(at, &1.close))) ->
+        {:open, w.close}
+
+      w = Enum.find(windows, &(not before?(at, &1.from) and before?(at, &1.open))) ->
+        {:before_opening, w.open}
+
+      w = Enum.find(windows, &(not before?(at, &1.close) and not before?(&1.to, at))) ->
+        {:after_closing, w.close, w.to}
+
+      true ->
+        {:closed, next_window(windows, at).open}
     end
   end
 
