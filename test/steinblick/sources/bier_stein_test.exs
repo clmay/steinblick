@@ -7,6 +7,12 @@ defmodule Steinblick.Sources.BierSteinTest do
     %{taps: BierStein.parse(File.read!("test/fixtures/bier_stein.html"))}
   end
 
+  describe "id/0" do
+    test "is the name its history is archived under" do
+      assert BierStein.id() == "bier_stein"
+    end
+  end
+
   describe "parse/1" do
     test "finds every tap by number, including gaps", %{taps: taps} do
       assert Enum.map(taps, & &1.number) == Enum.to_list(1..27) -- [8, 14, 24, 25]
