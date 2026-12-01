@@ -37,6 +37,5 @@ config :phoenix_live_view,
 config :phoenix,
   sort_verified_routes_query_params: true
 
-# Send Bier Stein requests to Req.Test stubs instead of the network
-config :steinblick, Steinblick.Sources.BierStein,
-  req_options: [plug: {Req.Test, Steinblick.Sources.BierStein}]
+# Send HTTP requests to Req.Test stubs instead of the network
+config :steinblick, Steinblick.HTTP, req_options: [plug: {Req.Test, Steinblick.HTTP}]

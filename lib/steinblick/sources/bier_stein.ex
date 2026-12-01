@@ -4,29 +4,6 @@ defmodule Steinblick.Sources.BierStein do
   """
 
   @url "https://thebierstein.com/draft-bottles/"
-  @user_agent "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
-
-  @doc """
-  Fetches the tap page once, without retrying, and returns its HTML.
-
-  Returns `{:error, {:status, status}}` for any response other than 200, and
-  `{:error, exception}` when no response arrives.
-  """
-  @spec fetch() :: {:ok, String.t()} | {:error, {:status, pos_integer()} | Exception.t()}
-  def fetch do
-    req_options =
-      :steinblick
-      |> Application.get_env(__MODULE__, [])
-      |> Keyword.get(:req_options, [])
-      |> Keyword.put(:retry, false)
-      |> Keyword.put(:user_agent, @user_agent)
-
-    case Req.get(@url, req_options) do
-      {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
-      {:ok, %Req.Response{status: status}} -> {:error, {:status, status}}
-      {:error, exception} -> {:error, exception}
-    end
-  end
 
   @doc """
   Parses the tap page's HTML into one map per tap, in page order.

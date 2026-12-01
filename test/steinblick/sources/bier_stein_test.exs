@@ -72,43 +72,4 @@ defmodule Steinblick.Sources.BierSteinTest do
       end
     end
   end
-
-  describe "fetch/0" do
-    test "returns the page HTML on a 200 response" do
-      Req.Test.stub(BierStein, &Plug.Conn.send_resp(&1, 200, "<html>taps</html>"))
-
-      assert BierStein.fetch() == {:ok, "<html>taps</html>"}
-    end
-
-    test "returns the status as an error on a non-200 response" do
-      Req.Test.stub(BierStein, &Plug.Conn.send_resp(&1, 404, "Not Found"))
-
-      assert BierStein.fetch() == {:error, {:status, 404}}
-    end
-
-    test "makes a single request, without retrying, on a server error" do
-      Req.Test.expect(BierStein, &Plug.Conn.send_resp(&1, 503, "Service Unavailable"))
-
-      assert BierStein.fetch() == {:error, {:status, 503}}
-    end
-
-    test "returns the error when no response arrives" do
-      Req.Test.stub(BierStein, &Req.Test.transport_error(&1, :econnrefused))
-
-      assert BierStein.fetch() == {:error, %Req.TransportError{reason: :econnrefused}}
-    end
-
-    test "identifies itself with a user agent" do
-      Req.Test.stub(BierStein, fn conn ->
-        assert Plug.Conn.get_req_header(conn, "user-agent") ==
-                 [
-                   "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
-                 ]
-
-        Plug.Conn.send_resp(conn, 200, "")
-      end)
-
-      BierStein.fetch()
-    end
-  end
 end
