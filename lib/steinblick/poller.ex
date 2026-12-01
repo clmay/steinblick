@@ -10,7 +10,9 @@ defmodule Steinblick.Poller do
 
   use GenServer
 
-  alias Steinblick.{Archive, HTTP, Robots}
+  alias Steinblick.{Archive, HTTP, RateLimit, Robots}
+
+  require Logger
 
   @agent "steinblick"
   @floor_ms 60_000
@@ -64,17 +66,41 @@ defmodule Steinblick.Poller do
   @doc """
   Polls the source once and archives what it found.
 
-  Fetches robots.txt first if the state has none from the last day, and
+  First claims the site's request slot (see `Steinblick.RateLimit`), and
+  sends nothing if the slot is still held or can't be claimed. Then fetches
+  robots.txt if the state has none from the last day, and
   skips the tap page if robots.txt disallows it or can't be reached. A page
   with no taps, or one that won't parse, is archived as a failure along with
   the page.
 
   Returns how many milliseconds to wait before the next poll, with the new
   state. That's the crawl delay, or longer if the server asked for longer
-  with `Retry-After`.
+  with `Retry-After`. The site's slot is held for that long too, so not even
+  a restart can poll sooner.
   """
   @spec poll(t()) :: {pos_integer(), t()}
-  def poll(%__MODULE__{} = state) do
+  def poll(%__MODULE__{source: source} = state) do
+    host = URI.parse(source.url()).host
+
+    case RateLimit.claim(host, claim_delay(state)) do
+      :ok ->
+        {delay, state} = poll_claimed(state)
+        hold_slot(host, delay)
+        {delay, state}
+
+      {:wait, wait_ms} ->
+        {wait_ms, state}
+
+      {:error, exception} ->
+        Logger.warning(
+          "Not polling #{host}: can't claim its request slot: " <> Exception.message(exception)
+        )
+
+        {@floor_ms, state}
+    end
+  end
+
+  defp poll_claimed(state) do
     case with_robots(state) do
       {:ok, state} ->
         {poll_page(state), state}
@@ -110,10 +136,20 @@ defmodule Steinblick.Poller do
     end
   end
 
+  # The delay we know of before polling: the crawl delay, if robots.txt is
+  # still fresh, or else the floor until it's been fetched again.
+  defp claim_delay(state), do: if(fresh?(state), do: delay(state.robots), else: @floor_ms)
+
   defp fresh?(%__MODULE__{robots: nil}), do: false
 
   defp fresh?(%__MODULE__{robots_fetched_at: fetched_at}),
     do: now() - fetched_at < @robots_max_age_ms
+
+  defp hold_slot(host, delay) do
+    with {:error, exception} <- RateLimit.defer(host, delay) do
+      Logger.warning("Can't hold #{host}'s request slot: " <> Exception.message(exception))
+    end
+  end
 
   defp now, do: System.monotonic_time(:millisecond)
 
