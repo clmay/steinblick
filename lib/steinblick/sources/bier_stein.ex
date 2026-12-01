@@ -3,7 +3,12 @@ defmodule Steinblick.Sources.BierStein do
   Reads the tap list at https://thebierstein.com/draft-bottles/.
   """
 
+  @behaviour Steinblick.Source
+
   @url "https://thebierstein.com/draft-bottles/"
+
+  @impl true
+  def id, do: "bier_stein"
 
   @doc """
   Parses the tap page's HTML into one map per tap, in page order.
@@ -15,6 +20,7 @@ defmodule Steinblick.Sources.BierStein do
   Raises if a tap isn't laid out as expected. Returns `[]` if the page has no
   taps at all.
   """
+  @impl true
   @spec parse(String.t()) :: [map()]
   def parse(html) do
     html
@@ -26,6 +32,7 @@ defmodule Steinblick.Sources.BierStein do
   @doc """
   Returns the public address of the tap page.
   """
+  @impl true
   @spec url() :: String.t()
   def url, do: @url
 
