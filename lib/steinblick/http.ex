@@ -15,10 +15,10 @@ defmodule Steinblick.HTTP do
   Follows no redirect unless `:redirects` says how many to follow in a row
   (`0` by default); one more than that gives `{:error,
   %Req.TooManyRedirectsError{}}`, and a redirect not followed is a response
-  other than 200.
+  other than a 2xx.
 
   Returns `{:error, {:status, status, retry_after}}` for any response other
-  than 200, where `retry_after` is how many seconds the server's
+  than a 2xx, where `retry_after` is how many seconds the server's
   `Retry-After` header asks us to wait (`nil` if it sent none we can read),
   and `{:error, exception}` when no response arrives.
   """
@@ -38,7 +38,7 @@ defmodule Steinblick.HTTP do
       |> Keyword.put(:user_agent, user_agent(@label))
 
     case Req.get(url, req_options) do
-      {:ok, %Req.Response{status: 200, body: body}} ->
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
 
       {:ok, %Req.Response{status: status} = response} ->

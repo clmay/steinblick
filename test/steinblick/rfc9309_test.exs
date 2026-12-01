@@ -220,6 +220,24 @@ defmodule Steinblick.RFC9309Test do
     end
   end
 
+  describe "2.3.1.1 Successful Access" do
+    test "a file downloaded with any 2xx status is followed (MUST)" do
+      for status <- [200, 203] do
+        Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, status, "User-agent: *\nDisallow: /taps\n"))
+
+        assert {:ok, robots} = Robots.fetch("https://example.com/taps")
+        refute Robots.allowed?(robots, @agent, "https://example.com/taps")
+      end
+    end
+
+    test "an empty file downloaded with 204 No Content allows everything" do
+      Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 204, ""))
+
+      assert {:ok, robots} = Robots.fetch("https://example.com/taps")
+      assert Robots.allowed?(robots, @agent, "https://example.com/taps")
+    end
+  end
+
   describe "2.3.1.2 Redirects" do
     test "up to five redirects are followed, even to another authority, and the file applies to the first (SHOULD, MUST)" do
       Req.Test.stub(HTTP, fn conn ->
