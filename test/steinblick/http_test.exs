@@ -81,6 +81,18 @@ defmodule Steinblick.HTTPTest do
     end
   end
 
+  describe "user_agent/1" do
+    test "names the version and where to learn more" do
+      assert HTTP.user_agent(nil) ==
+               "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
+    end
+
+    test "says which environment a request comes from, keeping the same product token" do
+      assert HTTP.user_agent("dev") ==
+               "steinblick/#{Mix.Project.config()[:version]} (dev; +https://github.com/clmay/steinblick)"
+    end
+  end
+
   defp http_date(datetime), do: Calendar.strftime(datetime, "%a, %d %b %Y %H:%M:%S GMT")
 
   defp respond_with_retry_after(conn, value) do
