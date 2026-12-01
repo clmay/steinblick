@@ -9,22 +9,29 @@ defmodule Steinblick.Schedule do
 
   @margin_s 60 * 60
   @mark_ms 10 * 60 * 1000
+  @last_mark_grace_ms 60 * 1000
 
   @typedoc """
-  Where `now` falls: open, in a margin (with the milliseconds until its next
-  10-minute mark), or closed (with the milliseconds until the next margin
-  begins, and when the venue next opens, in its local time).
+  Where `now` falls: open; in a margin (with the milliseconds until its next
+  10-minute mark); on the last mark of the margin after closing; or closed.
+  The last mark and closed both come with the milliseconds until the next
+  margin begins, and when the venue next opens, in its local time.
   """
   @type status() ::
-          :open | {:margin, non_neg_integer()} | {:closed, pos_integer(), DateTime.t()}
+          :open
+          | {:margin, non_neg_integer()}
+          | {:last, pos_integer(), DateTime.t()}
+          | {:closed, pos_integer(), DateTime.t()}
 
   @doc """
   Returns where `now` falls for a venue with `hours`, in `time_zone`.
 
-  It's open from opening time to closing time, and in a margin from an hour
-  before opening and until an hour after closing, all inclusive. A margin is
-  marked every 10 minutes from its start (an hour before opening, or closing
-  time), which lands on its end too: opening time, or an hour after closing. With no hours
+  It's open from opening time until closing time. It's in a margin from an
+  hour before opening until opening time, and from closing time until an hour
+  after. A margin is marked every 10 minutes from its start (an hour before
+  opening, or closing time), which lands on its end too. Opening time is open;
+  an hour after closing is the last mark, and holds for a minute after it,
+  since a poll due then lands a little late. With no hours
   known (`nil`), or none listed (`%{}`), it's always open, so the source is
   polled at any hour and its hours can be read again.
   """
@@ -35,16 +42,14 @@ defmodule Steinblick.Schedule do
     windows = windows(hours, time_zone, now)
 
     cond do
-      Enum.any?(windows, fn w -> within?(now, w.open, w.close) end) ->
+      Enum.any?(windows, fn w -> not before?(now, w.open) and before?(now, w.close) end) ->
         :open
 
-      window = Enum.find(windows, fn w -> within?(now, w.from, w.to) end) ->
-        {start, finish} =
-          if before?(now, window.open),
-            do: {window.from, window.open},
-            else: {window.close, window.to}
-
-        {:margin, until_next_mark(start, finish, now)}
+      window =
+          Enum.find(windows, fn w ->
+            not before?(now, w.from) and before?(now, last_mark_until(w))
+          end) ->
+        margin(windows, window, now)
 
       true ->
         next = next_window(windows, now)
@@ -63,6 +68,25 @@ defmodule Steinblick.Schedule do
         do: window(date, open, close, time_zone)
   end
 
+  # The margin's last mark, an hour after closing, holds for a minute after
+  # it: a poll due then lands a little late, after the one before it took
+  # its time to answer.
+  defp last_mark_until(window), do: DateTime.add(window.to, @last_mark_grace_ms, :millisecond)
+
+  defp margin(windows, window, now) do
+    cond do
+      before?(now, window.open) ->
+        {:margin, until_next_mark(window.from, window.open, now)}
+
+      before?(now, window.to) ->
+        {:margin, until_next_mark(window.close, window.to, now)}
+
+      true ->
+        next = next_window(windows, now)
+        {:last, DateTime.diff(next.from, now, :millisecond), next.open}
+    end
+  end
+
   # Marks fall every 10 minutes from the margin's start, and on its end. The
   # next is the first after `now`, or the end itself once `now` reaches it.
   defp until_next_mark(start, finish, now) do
@@ -78,8 +102,6 @@ defmodule Steinblick.Schedule do
   end
 
   defp before?(a, b), do: DateTime.compare(a, b) == :lt
-
-  defp within?(now, from, to), do: not before?(now, from) and not before?(to, now)
 
   # A closing time at or before the opening time is after midnight.
   defp window(date, open, close, time_zone) do

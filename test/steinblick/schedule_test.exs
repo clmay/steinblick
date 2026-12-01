@@ -32,11 +32,11 @@ defmodule Steinblick.ScheduleTest do
       assert Schedule.status(%{}, @tz, ~U[2026-11-30 11:00:00Z]) == :open
     end
 
-    test "is open from opening time until closing time, both included" do
-      # Monday 12pm, 3pm and 10pm PST
+    test "is open from opening time until just before closing time" do
+      # Monday 12pm, 3pm and 9:59:59pm PST
       assert Schedule.status(@hours, @tz, ~U[2026-11-30 20:00:00Z]) == :open
       assert Schedule.status(@hours, @tz, ~U[2026-11-30 23:00:00Z]) == :open
-      assert Schedule.status(@hours, @tz, ~U[2026-12-01 06:00:00Z]) == :open
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 05:59:59Z]) == :open
     end
 
     test "is in the margin from exactly an hour before opening, until opening" do
@@ -75,26 +75,39 @@ defmodule Steinblick.ScheduleTest do
                {:closed, 1000, opens(~D[2026-11-30], ~T[12:00:00])}
     end
 
-    test "is in the margin after closing, until exactly an hour after" do
-      # Monday 10:00:01pm and 11pm PST
+    test "is in the margin from closing time, its first mark" do
+      # Monday 10pm and 10:00:01pm PST
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 06:00:00Z]) == {:margin, 10 * @minute_ms}
+
       assert Schedule.status(@hours, @tz, ~U[2026-12-01 06:00:01Z]) ==
                {:margin, 10 * @minute_ms - 1000}
+    end
 
-      assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:00Z]) == {:margin, 0}
+    test "at the margin's last mark, an hour after closing, counts to the next margin" do
+      # Monday 11pm PST, until Tuesday 11am PST
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:00Z]) ==
+               {:last, 12 * @hour_ms, opens(~D[2026-12-01], ~T[12:00:00])}
+    end
+
+    test "keeps the last mark for a minute after it, as a poll can land a little late" do
+      # Monday 11:00:30pm PST
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:30Z]) ==
+               {:last, 12 * @hour_ms - 30_000, opens(~D[2026-12-01], ~T[12:00:00])}
     end
 
     test "is closed after that, until an hour before the next day's opening" do
-      # Monday 11:00:01pm PST, until Tuesday 11am PST
-      assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:00:01Z]) ==
-               {:closed, 12 * @hour_ms - 1000, opens(~D[2026-12-01], ~T[12:00:00])}
+      # Monday 11:01pm PST, until Tuesday 11am PST
+      assert Schedule.status(@hours, @tz, ~U[2026-12-01 07:01:00Z]) ==
+               {:closed, 12 * @hour_ms - 60_000, opens(~D[2026-12-01], ~T[12:00:00])}
     end
 
     test "carries the margin past midnight when the hour after closing runs into it" do
       # Friday 11pm close: margin until Saturday 12am PST
-      assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:00:00Z]) == {:margin, 0}
+      assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:00:00Z]) ==
+               {:last, 11 * @hour_ms, opens(~D[2026-12-05], ~T[12:00:00])}
 
-      assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:00:01Z]) ==
-               {:closed, 11 * @hour_ms - 1000, opens(~D[2026-12-05], ~T[12:00:00])}
+      assert Schedule.status(@hours, @tz, ~U[2026-12-05 08:01:00Z]) ==
+               {:closed, 11 * @hour_ms - 60_000, opens(~D[2026-12-05], ~T[12:00:00])}
     end
 
     test "reads a closing time earlier than the opening time as after midnight" do
@@ -102,15 +115,16 @@ defmodule Steinblick.ScheduleTest do
 
       # Saturday 1am PST is still within Friday's hours; 2:30am PST ends the margin
       assert Schedule.status(late, @tz, ~U[2026-12-05 09:00:00Z]) == :open
-      assert Schedule.status(late, @tz, ~U[2026-12-05 10:30:00Z]) == {:margin, 0}
+      assert {:last, _wait, opens} = Schedule.status(late, @tz, ~U[2026-12-05 10:30:00Z])
+      assert opens == opens(~D[2026-12-11], ~T[12:00:00])
     end
 
     test "skips days the venue is closed" do
       no_tuesday = Map.delete(@hours, 2)
 
-      # Monday 11:00:01pm PST, until Wednesday 11am PST
-      assert Schedule.status(no_tuesday, @tz, ~U[2026-12-01 07:00:01Z]) ==
-               {:closed, 36 * @hour_ms - 1000, opens(~D[2026-12-02], ~T[12:00:00])}
+      # Monday 11:01pm PST, until Wednesday 11am PST
+      assert Schedule.status(no_tuesday, @tz, ~U[2026-12-01 07:01:00Z]) ==
+               {:closed, 36 * @hour_ms - 60_000, opens(~D[2026-12-02], ~T[12:00:00])}
     end
 
     test "follows the change to daylight saving time" do
