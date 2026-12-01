@@ -78,7 +78,7 @@ defmodule Steinblick.HoursOfOperation do
 
   @doc """
   Describes, for the log, each day whose hours differ from `before` to `now`,
-  as they are and as they were, or returns `nil` if none do.
+  as `old → new`, or returns `nil` if none do.
   """
   @spec describe_changes(Source.hours(), Source.hours()) :: String.t() | nil
   def describe_changes(before, now) do
@@ -88,7 +88,7 @@ defmodule Steinblick.HoursOfOperation do
 
       days ->
         Enum.map_join(days, "; ", fn day ->
-          "#{day_name(day)} #{span(now[day])}, was #{span(before[day])}"
+          "#{day_name(day)} #{span(before[day])} → #{span(now[day])}"
         end)
     end
   end
