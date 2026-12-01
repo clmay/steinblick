@@ -43,9 +43,20 @@ defmodule Steinblick.Poller do
   @doc """
   Starts a process that polls `source`, a `Steinblick.Source`, until it's
   stopped.
+
+  Refuses a source whose hours of operation are on a page other than its tap
+  list page, returning `{:error, {:hours_page_unsupported, source}}`: reading
+  hours from a page of their own isn't built yet, and without it the source
+  would be polled at any hour.
   """
   @spec start_link(module()) :: GenServer.on_start()
-  def start_link(source), do: GenServer.start_link(__MODULE__, source)
+  def start_link(source) do
+    if hours?(source) and not hours_on_taplist?(source) do
+      {:error, {:hours_page_unsupported, source}}
+    else
+      GenServer.start_link(__MODULE__, source)
+    end
+  end
 
   @doc """
   Returns how long to wait between polls, in milliseconds.
