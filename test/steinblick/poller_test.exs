@@ -333,6 +333,25 @@ defmodule Steinblick.PollerTest do
       assert wait_ms in 299_000..300_000
     end
 
+    test "on the last mark, waits until the next margin even after fetching only robots.txt" do
+      serve(page: :forbidden)
+
+      # Until next Monday's margin, 11am
+      assert {wait_ms, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 23:00:00Z])
+
+      assert wait_ms == 156 * @hour_ms
+    end
+
+    test "waits until the next margin when the venue will be closed by the next poll" do
+      serve(page: {503, "900"})
+      now = ~U[2026-11-30 22:50:00Z]
+
+      # The server asks for 15 minutes, past the margin's end: until next Monday's margin, 11am
+      assert {wait_ms, _state} = Poller.poll(robots_fetched(HoursTestSource, now), now)
+      assert wait_ms == 156 * @hour_ms + 10 * 60 * 1000
+    end
+
     test "fetches the page the crawl delay after robots.txt, even in a margin" do
       serve(page: :forbidden)
 
@@ -586,6 +605,20 @@ defmodule Steinblick.PollerTest do
       refute log =~ "Read hours_test's hours"
       assert {:ok, _hours, read_at} = HoursOfOperation.latest("hours_test")
       assert DateTime.compare(read_at, @now) == :eq
+    end
+
+    test "logs that the venue is closed when the next poll waits for the next margin" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: :forbidden)
+
+      log =
+        capture_log(fn ->
+          Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 23:00:00Z])
+        end)
+
+      assert log =~
+               "Fetched example.com/robots.txt: crawl delay 60s, tap list allowed; " <>
+                 "closed until 12:00pm; next poll of hours_test at 11:00am (in 156h)"
     end
 
     test "logs that the venue is closed after the margin's last mark, and when it'll poll next" do
