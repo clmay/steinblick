@@ -96,8 +96,9 @@ defmodule Steinblick.Poller do
   state. While the venue is open, that's the crawl delay (at least a minute),
   or longer if the server asked for longer with `Retry-After`. In the hour
   before opening or after closing, it's until that hour's next 10-minute mark
-  (see `Steinblick.Schedule`), or after the last mark, an hour after closing,
-  until the next of those hours begins, but never sooner than that delay. While closed, it's
+  (see `Steinblick.Schedule`), but never sooner than that delay. If the venue
+  will be closed by then, as after the last mark, an hour after closing, it's
+  until the next of those hours begins. While closed, it's
   until the next of those hours begins. After fetching robots.txt alone, it's
   the crawl delay, whatever the hour, so the page follows as soon as it may.
   The site's slot is held for the crawl delay too, so not even a restart can
@@ -115,9 +116,9 @@ defmodule Steinblick.Poller do
       status ->
         state = %{state | read_hours_at: if(hours_due?(source, known, now), do: now)}
         {delay, state, outcome} = poll_open(state)
-        wait = wait_after(outcome, delay, status)
+        {wait, closed_until} = outcome |> wait_after(delay, status) |> past_closed(source, now)
         state = announce_period(state, status)
-        log_poll(source, outcome, status, wait, now)
+        log_poll(source, outcome, closed_until, wait, now)
         {wait, %{state | read_hours_at: nil}}
     end
   end
@@ -126,6 +127,18 @@ defmodule Steinblick.Poller do
   # crawl delay allows, whatever the hour.
   defp wait_after({:robots, _before, _robots}, delay, _status), do: delay
   defp wait_after(_outcome, delay, status), do: after_status(delay, status)
+
+  # If the venue will be closed by the time the next poll is due, there's
+  # nothing to wake for until the next margin begins: waits until then
+  # instead, and returns when the venue next opens, for the log to say so.
+  defp past_closed(wait, source, now) do
+    known = if hours?(source), do: known_hours(source.id())
+
+    case schedule(source, known, DateTime.add(now, wait, :millisecond)) do
+      {:closed, until_margin, opens_at} -> {wait + until_margin, opens_at}
+      _status -> {wait, nil}
+    end
+  end
 
   # Says when the venue enters another part of its day, once robots.txt has
   # been read, so the interval it gives is the one the site allows.
@@ -189,15 +202,15 @@ defmodule Steinblick.Poller do
     end
   end
 
-  # In a margin, poll on its next 10-minute mark, and after its last mark, when
-  # the next margin begins, but never sooner than the delay the poll asked for.
+  # In a margin, poll on its next 10-minute mark, but never sooner than the
+  # delay the poll asked for. The last mark has no mark after it.
   defp after_status(delay, {:open, _closes_at}), do: delay
   defp after_status(delay, {:before_opening, until_mark, _opens_at}), do: max(until_mark, delay)
 
   defp after_status(delay, {:after_closing, until_mark, _closed_at, _until}),
     do: max(until_mark, delay)
 
-  defp after_status(delay, {:last, until_margin, _opens_at}), do: max(until_margin, delay)
+  defp after_status(delay, {:last, _until_margin, _opens_at}), do: delay
 
   # A source with hours of operation is polled around the hours it last read;
   # one without, or whose hours aren't known yet, at any hour.
@@ -395,12 +408,12 @@ defmodule Steinblick.Poller do
 
   # One line per poll: the request it sent and what came of it, or why it sent
   # none, then when the next poll is, once every rule has set the wait.
-  defp log_poll(source, outcome, status, wait, now) do
+  defp log_poll(source, outcome, closed_until, wait, now) do
     {level, message} = poll_message(outcome, source, URI.parse(source.taplist_url()).host)
 
     Logger.log(
       level,
-      "#{message}; #{closing(status)}" <>
+      "#{message}; #{closing(closed_until)}" <>
         "next poll#{of(outcome, source)} #{next_poll(source, wait, now)}"
     )
 
@@ -408,9 +421,10 @@ defmodule Steinblick.Poller do
          do: Enum.each(lines, &Logger.info("  " <> &1))
   end
 
-  # After the margin's last mark, the venue is closed until it next opens.
-  defp closing({:last, _until_margin, opens_at}), do: "closed until #{clock(opens_at)}; "
-  defp closing(_status), do: ""
+  # When the next poll waits for the next margin, the venue is closed until
+  # it next opens.
+  defp closing(nil), do: ""
+  defp closing(opens_at), do: "closed until #{clock(opens_at)}; "
 
   # A line about a request names the source the next poll is of; a line that
   # begins "Not polling <source>" already has.
