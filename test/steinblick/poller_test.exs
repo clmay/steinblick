@@ -600,6 +600,56 @@ defmodule Steinblick.PollerTest do
                  "next poll of hours_test at 11:00am (in 156h)"
     end
 
+    test "logs that the venue opens soon, and how often it polls until then" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: :forbidden)
+
+      log =
+        capture_log(fn ->
+          Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:00:00Z])
+        end)
+
+      assert log =~ "hours_test opens at 12:00pm; polling every 10m until then"
+    end
+
+    test "logs that the venue is open, until when, and how often it polls" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+
+      assert log =~ "hours_test is open until 10:00pm; polling every 2m"
+    end
+
+    test "logs that the venue has closed, and until when it polls" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(HoursTestSource, ~U[2026-11-30 21:59:00Z])
+
+      log = capture_log(fn -> Poller.poll(state, ~U[2026-11-30 22:00:00Z]) end)
+
+      assert log =~ "hours_test closed at 10:00pm; polling every 10m until 11:00pm"
+    end
+
+    test "logs a period once, not with every poll" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(page: "<p>pils</p>")
+      state = robots_fetched(HoursTestSource, @now)
+
+      log = capture_log(fn -> Poller.poll(state, @now) end)
+
+      refute log =~ "is open until"
+    end
+
+    test "doesn't log the period until robots.txt says how often it may poll" do
+      :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
+      serve(robots: {503, nil}, page: :forbidden)
+
+      log = capture_log(fn -> Poller.poll(Poller.new(HoursTestSource), @now) end)
+
+      refute log =~ "is open until"
+    end
+
     test "logs that the venue is closed, until when, and when it'll poll next" do
       :ok = HoursOfOperation.record("hours_test", @monday_hours, ~U[2026-11-30 00:00:00Z])
 
