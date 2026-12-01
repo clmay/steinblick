@@ -160,6 +160,15 @@ defmodule Steinblick.PollerTest do
       assert state.robots == nil
     end
 
+    test "fetches nothing else, and waits as long as asked, when robots.txt answers 429" do
+      serve(robots: {429, "600"}, page: :forbidden)
+
+      assert {next, state} = Poller.check(due(TestSource, @t), @t)
+      assert same_time?(next, later(600))
+      assert state.robots == nil
+      assert RateLimit.claim("example.com", 0, later(599)) == {:wait, 1000}
+    end
+
     test "reuses robots.txt for a day" do
       serve(robots: "User-agent: *\nCrawl-delay: 120\n", page: "<p>pils</p>")
       state = robots_fetched(TestSource)
