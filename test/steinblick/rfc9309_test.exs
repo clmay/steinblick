@@ -312,6 +312,22 @@ defmodule Steinblick.RFC9309Test do
     end
   end
 
+  describe "2.5 Limits" do
+    test "parses at least 500 KiB of the file (MUST), and no more (SHOULD impose a limit)" do
+      padding = String.duplicate("# padding\n", 51_100)
+      within = "User-agent: *\n" <> padding <> "Disallow: /within\n"
+      beyond = within <> String.duplicate("# padding\n", 1000) <> "Disallow: /beyond\n"
+
+      Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 200, beyond))
+
+      assert byte_size(within) < 500 * 1024
+      assert byte_size(beyond) > 500 * 1024
+      assert {:ok, robots} = Robots.fetch("https://example.com/taps")
+      refute Robots.allowed?(robots, @agent, "https://example.com/within")
+      assert Robots.allowed?(robots, @agent, "https://example.com/beyond")
+    end
+  end
+
   defp redirect(conn, location) do
     conn
     |> Plug.Conn.put_resp_header("location", location)
