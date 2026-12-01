@@ -19,11 +19,13 @@ defmodule Steinblick.Poller do
   @hours_max_age_s 24 * 60 * 60
   @robots_max_age_ms 24 * 60 * 60 * 1000
 
+  # `period` is the part of the venue's day last announced in the log.
   # `read_hours_at` is set only during a poll that's due to read the venue's
   # hours of operation, as the time they're read.
-  defstruct [:read_hours_at, :robots, :robots_fetched_at, :source]
+  defstruct [:period, :read_hours_at, :robots, :robots_fetched_at, :source]
 
   @type t() :: %__MODULE__{
+          period: term(),
           read_hours_at: DateTime.t() | nil,
           robots: RobotsTxt.t() | nil,
           robots_fetched_at: integer() | nil,
@@ -108,12 +110,13 @@ defmodule Steinblick.Poller do
     case schedule(source, known, now) do
       {:closed, wait_ms, opens_at} ->
         log_closed(source, wait_ms, opens_at, now)
-        {wait_ms, state}
+        {wait_ms, %{state | period: nil}}
 
       status ->
         state = %{state | read_hours_at: if(hours_due?(source, known, now), do: now)}
         {delay, state, outcome} = poll_open(state)
         wait = wait_after(outcome, delay, status)
+        state = announce_period(state, status)
         log_poll(source, outcome, status, wait, now)
         {wait, %{state | read_hours_at: nil}}
     end
@@ -123,6 +126,51 @@ defmodule Steinblick.Poller do
   # crawl delay allows, whatever the hour.
   defp wait_after({:robots, _before, _robots}, delay, _status), do: delay
   defp wait_after(_outcome, delay, status), do: after_status(delay, status)
+
+  # Says when the venue enters another part of its day, once robots.txt has
+  # been read, so the interval it gives is the one the site allows.
+  defp announce_period(%__MODULE__{} = state, status) do
+    if fresh?(state) do
+      case period(status, delay(state.robots)) do
+        nil ->
+          %{state | period: nil}
+
+        {key, _message} when key == state.period ->
+          state
+
+        {key, message} ->
+          Logger.info("#{state.source.id()} #{message}")
+          %{state | period: key}
+      end
+    else
+      state
+    end
+  end
+
+  # A part of the venue's day to announce, as a key that tells it from any
+  # other, and what to say of it; `nil` for one whose own lines say enough.
+  defp period({:open, nil}, _delay), do: nil
+
+  defp period({:open, closes_at}, delay) do
+    {{:open, closes_at, delay},
+     "is open until #{clock(closes_at)}; polling every #{duration(delay)}"}
+  end
+
+  defp period({:before_opening, _until_mark, opens_at}, delay) do
+    every = max(Schedule.mark_ms(), delay)
+
+    {{:before_opening, opens_at, every},
+     "opens at #{clock(opens_at)}; polling every #{duration(every)} until then"}
+  end
+
+  defp period({:after_closing, _until_mark, closed_at, until}, delay) do
+    every = max(Schedule.mark_ms(), delay)
+
+    {{:after_closing, closed_at, every},
+     "closed at #{clock(closed_at)}; polling every #{duration(every)} until #{clock(until)}"}
+  end
+
+  defp period({:last, _until_margin, _opens_at}, _delay), do: nil
 
   defp poll_open(%__MODULE__{source: source} = state) do
     host = URI.parse(source.taplist_url()).host
@@ -143,8 +191,12 @@ defmodule Steinblick.Poller do
 
   # In a margin, poll on its next 10-minute mark, and after its last mark, when
   # the next margin begins, but never sooner than the delay the poll asked for.
-  defp after_status(delay, :open), do: delay
-  defp after_status(delay, {:margin, until_mark}), do: max(until_mark, delay)
+  defp after_status(delay, {:open, _closes_at}), do: delay
+  defp after_status(delay, {:before_opening, until_mark, _opens_at}), do: max(until_mark, delay)
+
+  defp after_status(delay, {:after_closing, until_mark, _closed_at, _until}),
+    do: max(until_mark, delay)
+
   defp after_status(delay, {:last, until_margin, _opens_at}), do: max(until_margin, delay)
 
   # A source with hours of operation is polled around the hours it last read;
@@ -154,7 +206,7 @@ defmodule Steinblick.Poller do
       hours = with {hours, _read_at} <- known, do: hours
       Schedule.status(hours, source.time_zone(), now)
     else
-      :open
+      {:open, nil}
     end
   end
 

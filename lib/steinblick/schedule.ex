@@ -12,16 +12,33 @@ defmodule Steinblick.Schedule do
   @last_mark_grace_ms 60 * 1000
 
   @typedoc """
-  Where `now` falls: open; in a margin (with the milliseconds until its next
-  10-minute mark); on the last mark of the margin after closing; or closed.
-  The last mark and closed both come with the milliseconds until the next
-  margin begins, and when the venue next opens, in its local time.
+  Where `now` falls in the venue's day, with times in its local time:
+
+    * `{:open, closes_at}`: open until `closes_at`, or at any hour (`nil`)
+      when its hours aren't known
+    * `{:before_opening, until_mark, opens_at}`: in the margin before it opens
+    * `{:after_closing, until_mark, closed_at, until}`: in the margin after it
+      closed, which ends at `until`
+    * `{:last, until_margin, opens_at}`: on the last mark of the margin after
+      closing
+    * `{:closed, until_margin, opens_at}`: closed
+
+  `until_mark` is the milliseconds until the margin's next 10-minute mark, and
+  `until_margin` those until the next margin begins, an hour before the venue
+  opens at `opens_at`.
   """
   @type status() ::
-          :open
-          | {:margin, non_neg_integer()}
+          {:open, DateTime.t() | nil}
+          | {:before_opening, non_neg_integer(), DateTime.t()}
+          | {:after_closing, non_neg_integer(), DateTime.t(), DateTime.t()}
           | {:last, pos_integer(), DateTime.t()}
           | {:closed, pos_integer(), DateTime.t()}
+
+  @doc """
+  Returns the milliseconds between a margin's marks.
+  """
+  @spec mark_ms() :: pos_integer()
+  def mark_ms, do: @mark_ms
 
   @doc """
   Returns where `now` falls for a venue with `hours`, in `time_zone`.
@@ -36,14 +53,16 @@ defmodule Steinblick.Schedule do
   polled at any hour and its hours can be read again.
   """
   @spec status(Source.hours() | nil, String.t(), DateTime.t()) :: status()
-  def status(hours, _time_zone, _now) when hours == nil or map_size(hours) == 0, do: :open
+  def status(hours, _time_zone, _now) when hours == nil or map_size(hours) == 0,
+    do: {:open, nil}
 
   def status(hours, time_zone, now) do
     windows = windows(hours, time_zone, now)
 
     cond do
-      Enum.any?(windows, fn w -> not before?(now, w.open) and before?(now, w.close) end) ->
-        :open
+      window =
+          Enum.find(windows, fn w -> not before?(now, w.open) and before?(now, w.close) end) ->
+        {:open, window.close}
 
       window =
           Enum.find(windows, fn w ->
@@ -76,10 +95,10 @@ defmodule Steinblick.Schedule do
   defp margin(windows, window, now) do
     cond do
       before?(now, window.open) ->
-        {:margin, until_next_mark(window.from, window.open, now)}
+        {:before_opening, until_next_mark(window.from, window.open, now), window.open}
 
       before?(now, window.to) ->
-        {:margin, until_next_mark(window.close, window.to, now)}
+        {:after_closing, until_next_mark(window.close, window.to, now), window.close, window.to}
 
       true ->
         next = next_window(windows, now)
