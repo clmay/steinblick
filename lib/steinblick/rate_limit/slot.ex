@@ -10,5 +10,7 @@ defmodule Steinblick.RateLimit.Slot do
     field :delay_ms, :integer, default: 0
     field :host, :string
     field :next_at, :utc_datetime_usec
+
+    timestamps(type: :utc_datetime_usec)
   end
 end

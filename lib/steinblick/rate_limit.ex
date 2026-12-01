@@ -30,9 +30,13 @@ defmodule Steinblick.RateLimit do
     # One statement, so two claims can never both be granted: it writes the
     # new slot only if the site has none, or the one it has is up.
     {granted, _rows} =
-      Repo.insert_all(Slot, [%{host: host, next_at: next_at}],
+      Repo.insert_all(Slot, [new_row(host, next_at, now)],
         conflict_target: :host,
-        on_conflict: from(s in Slot, where: s.next_at <= ^now, update: [set: [next_at: ^next_at]])
+        on_conflict:
+          from(s in Slot,
+            where: s.next_at <= ^now,
+            update: [set: [next_at: ^next_at, updated_at: ^now]]
+          )
       )
 
     if granted == 1, do: :ok, else: {:wait, wait_ms(host, now)}
@@ -49,13 +53,17 @@ defmodule Steinblick.RateLimit do
   """
   @spec defer(String.t(), non_neg_integer()) :: :ok | {:error, Exception.t()}
   def defer(host, delay_ms) do
-    next_at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+    now = DateTime.utc_now()
+    next_at = DateTime.add(now, delay_ms, :millisecond)
 
     {_count, _rows} =
-      Repo.insert_all(Slot, [%{host: host, next_at: next_at}],
+      Repo.insert_all(Slot, [new_row(host, next_at, now)],
         conflict_target: :host,
         on_conflict:
-          from(s in Slot, where: s.next_at < ^next_at, update: [set: [next_at: ^next_at]])
+          from(s in Slot,
+            where: s.next_at < ^next_at,
+            update: [set: [next_at: ^next_at, updated_at: ^now]]
+          )
       )
 
     :ok
@@ -72,18 +80,24 @@ defmodule Steinblick.RateLimit do
   """
   @spec set_delay(String.t(), non_neg_integer()) :: :ok | {:error, Exception.t()}
   def set_delay(host, delay_ms) do
-    next_at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+    now = DateTime.utc_now()
+    next_at = DateTime.add(now, delay_ms, :millisecond)
 
     {_count, _rows} =
-      Repo.insert_all(Slot, [%{delay_ms: delay_ms, host: host, next_at: next_at}],
+      Repo.insert_all(Slot, [%{new_row(host, next_at, now) | delay_ms: delay_ms}],
         conflict_target: :host,
-        on_conflict: [set: [delay_ms: delay_ms]]
+        on_conflict: [set: [delay_ms: delay_ms, updated_at: now]]
       )
 
     defer(host, delay_ms)
   rescue
     exception -> {:error, exception}
   end
+
+  # insert_all sets no timestamps itself; on a conflict, each write moves only
+  # `updated_at`.
+  defp new_row(host, next_at, now),
+    do: %{delay_ms: 0, host: host, inserted_at: now, next_at: next_at, updated_at: now}
 
   defp site_delay_ms(host) do
     case Slot |> where(host: ^host) |> select([s], s.delay_ms) |> Repo.one() do

@@ -98,6 +98,54 @@ defmodule Steinblick.RateLimitTest do
     end
   end
 
+  describe "timestamps" do
+    test "stamp when a site's row was first written" do
+      :ok = RateLimit.claim("example.com", 60_000)
+
+      slot = Repo.get_by!(Slot, host: "example.com")
+      assert slot.inserted_at == slot.updated_at
+    end
+
+    test "move only the last-updated time when a claim, defer or set_delay writes the row" do
+      :ok = RateLimit.claim("example.com", 60_000)
+
+      for write <- [
+            fn -> RateLimit.defer("example.com", 300_000) end,
+            fn -> RateLimit.set_delay("example.com", 300_000) end,
+            fn ->
+              expire_slot("example.com")
+              RateLimit.claim("example.com", 60_000)
+            end
+          ] do
+        yesterday = backdate("example.com")
+        :ok = write.()
+
+        slot = Repo.get_by!(Slot, host: "example.com")
+        assert slot.inserted_at == yesterday
+        assert DateTime.compare(slot.updated_at, yesterday) == :gt
+      end
+    end
+
+    test "stay as they were when a claim is refused, since it writes nothing" do
+      :ok = RateLimit.claim("example.com", 60_000)
+      yesterday = backdate("example.com")
+
+      assert {:wait, _wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert Repo.get_by!(Slot, host: "example.com").updated_at == yesterday
+    end
+  end
+
+  # Sets both timestamps a day back, so a later write shows up.
+  defp backdate(host) do
+    yesterday = DateTime.add(DateTime.utc_now(), -1, :day)
+
+    Slot
+    |> where(host: ^host)
+    |> Repo.update_all(set: [inserted_at: yesterday, updated_at: yesterday])
+
+    yesterday
+  end
+
   defp expire_slot(host) do
     Slot
     |> where(host: ^host)
