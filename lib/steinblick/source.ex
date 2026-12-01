@@ -20,5 +20,5 @@ defmodule Steinblick.Source do
   @doc """
   Returns the public address of the tap list page.
   """
-  @callback url() :: String.t()
+  @callback taplist_url() :: String.t()
 end

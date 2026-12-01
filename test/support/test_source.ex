@@ -19,5 +19,5 @@ defmodule Steinblick.TestSource do
   end
 
   @impl true
-  def url, do: "https://example.com/taps"
+  def taplist_url, do: "https://example.com/taps"
 end
