@@ -7,9 +7,62 @@ defmodule Steinblick.Sources.BierSteinTest do
     %{taps: BierStein.parse(File.read!("test/fixtures/bier_stein.html"))}
   end
 
+  describe "hours_url/0" do
+    test "is the tap list page, which lists the hours too" do
+      assert BierStein.hours_url() == BierStein.taplist_url()
+    end
+  end
+
   describe "id/0" do
     test "is the name its history is archived under" do
       assert BierStein.id() == "bier_stein"
+    end
+  end
+
+  describe "parse_hours/1" do
+    test "reads the hours of operation from the page's footer, each weekday's in local time" do
+      html = File.read!("test/fixtures/bier_stein.html")
+
+      assert BierStein.parse_hours(html) ==
+               {:ok,
+                %{
+                  1 => {~T[12:00:00], ~T[22:00:00]},
+                  2 => {~T[12:00:00], ~T[22:00:00]},
+                  3 => {~T[12:00:00], ~T[22:00:00]},
+                  4 => {~T[12:00:00], ~T[22:00:00]},
+                  5 => {~T[12:00:00], ~T[23:00:00]},
+                  6 => {~T[12:00:00], ~T[23:00:00]},
+                  7 => {~T[12:00:00], ~T[21:00:00]}
+                }}
+    end
+
+    test "reads minutes, and spaces or none before am and pm" do
+      html = footer(["Monday: 11:30am &#8211; 9:45 pm", "Tuesday: 11 am &#8211; 10pm"])
+
+      assert BierStein.parse_hours(html) ==
+               {:ok, %{1 => {~T[11:30:00], ~T[21:45:00]}, 2 => {~T[11:00:00], ~T[22:00:00]}}}
+    end
+
+    test "reads 12am as midnight and 12pm as noon" do
+      html = footer(["Friday: 12pm &#8211; 12am"])
+
+      assert BierStein.parse_hours(html) == {:ok, %{5 => {~T[12:00:00], ~T[00:00:00]}}}
+    end
+
+    test "leaves out a day it can't read, such as one marked closed" do
+      html = footer(["Monday: Closed", "Tuesday: 12pm &#8211; 10pm"])
+
+      assert BierStein.parse_hours(html) == {:ok, %{2 => {~T[12:00:00], ~T[22:00:00]}}}
+    end
+
+    test "returns an error, rather than raising, when the page has no hours" do
+      assert BierStein.parse_hours("<html><body><p>No hours here</p></body></html>") == :error
+    end
+  end
+
+  describe "time_zone/0" do
+    test "is Eugene's" do
+      assert BierStein.time_zone() == "America/Los_Angeles"
     end
   end
 
@@ -77,5 +130,15 @@ defmodule Steinblick.Sources.BierSteinTest do
         end
       end
     end
+  end
+
+  defp footer(days) do
+    items = Enum.map_join(days, "", &"<li>#{&1}</li>")
+
+    """
+    <html><body><div class="footer__info"><ul><li>
+    <strong>HOURS OF OPERATION</strong><ul>#{items}</ul>
+    </li></ul></div></body></html>
+    """
   end
 end
