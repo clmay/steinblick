@@ -4,8 +4,11 @@ defmodule Steinblick.Poller do
 
   Each poll archives what it found, and says how long to wait before the
   next one. Its state carries the site's robots.txt, which is reused for a
-  day.
+  day. Started as a process, it polls as soon as it starts, then again each
+  time the wait is up.
   """
+
+  use GenServer
 
   alias Steinblick.{Archive, HTTP, Robots}
 
@@ -20,6 +23,22 @@ defmodule Steinblick.Poller do
           robots_fetched_at: integer() | nil,
           source: module()
         }
+
+  @doc """
+  Returns a child spec for polling `source`, with an id of its own, so one
+  supervisor can run a poller for every source.
+  """
+  @spec child_spec(module()) :: Supervisor.child_spec()
+  def child_spec(source) do
+    %{id: {__MODULE__, source}, start: {__MODULE__, :start_link, [source]}}
+  end
+
+  @doc """
+  Starts a process that polls `source`, a `Steinblick.Source`, until it's
+  stopped.
+  """
+  @spec start_link(module()) :: GenServer.on_start()
+  def start_link(source), do: GenServer.start_link(__MODULE__, source)
 
   @doc """
   Returns how long to wait between polls, in milliseconds.
@@ -64,6 +83,23 @@ defmodule Steinblick.Poller do
         record_failure(state.source, {:robots_txt, reason})
         {wait(nil, reason), %{state | robots: nil, robots_fetched_at: nil}}
     end
+  end
+
+  @impl GenServer
+  def init(source), do: {:ok, %{poller: new(source), timer: nil}, {:continue, :poll}}
+
+  @impl GenServer
+  def handle_continue(:poll, state), do: {:noreply, poll_and_schedule(state)}
+
+  @impl GenServer
+  def handle_info(:poll, state), do: {:noreply, poll_and_schedule(state)}
+
+  # Cancels any poll still pending, so only one is ever scheduled.
+  defp poll_and_schedule(%{poller: poller, timer: timer}) do
+    if timer, do: Process.cancel_timer(timer)
+    {delay, poller} = poll(poller)
+
+    %{poller: poller, timer: Process.send_after(self(), :poll, delay)}
   end
 
   defp archive_page(source, html) do
