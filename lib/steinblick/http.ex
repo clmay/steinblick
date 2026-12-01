@@ -4,15 +4,20 @@ defmodule Steinblick.HTTP do
   themselves with the same user agent.
   """
 
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
   @user_agent "steinblick/#{Mix.Project.config()[:version]} (+https://github.com/clmay/steinblick)"
 
   @doc """
   Fetches `url` once, without retrying, and returns the response body.
 
-  Returns `{:error, {:status, status}}` for any response other than 200, and
-  `{:error, exception}` when no response arrives.
+  Returns `{:error, {:status, status, retry_after}}` for any response other
+  than 200, where `retry_after` is how many seconds the server's
+  `Retry-After` header asks us to wait (`nil` if it sent none we can read),
+  and `{:error, exception}` when no response arrives.
   """
-  @spec get(String.t()) :: {:ok, String.t()} | {:error, {:status, pos_integer()} | Exception.t()}
+  @spec get(String.t()) ::
+          {:ok, String.t()}
+          | {:error, {:status, pos_integer(), non_neg_integer() | nil} | Exception.t()}
   def get(url) do
     req_options =
       :steinblick
@@ -22,9 +27,41 @@ defmodule Steinblick.HTTP do
       |> Keyword.put(:user_agent, @user_agent)
 
     case Req.get(url, req_options) do
-      {:ok, %Req.Response{status: 200, body: body}} -> {:ok, body}
-      {:ok, %Req.Response{status: status}} -> {:error, {:status, status}}
-      {:error, exception} -> {:error, exception}
+      {:ok, %Req.Response{status: 200, body: body}} ->
+        {:ok, body}
+
+      {:ok, %Req.Response{status: status} = response} ->
+        {:error, {:status, status, retry_after(response)}}
+
+      {:error, exception} ->
+        {:error, exception}
+    end
+  end
+
+  # Retry-After is either a number of seconds or an HTTP date (RFC 9110 §10.2.3).
+  defp retry_after(response) do
+    case Req.Response.get_header(response, "retry-after") do
+      [value | _] -> parse_retry_after(String.trim(value))
+      [] -> nil
+    end
+  end
+
+  defp parse_retry_after(value) do
+    case Integer.parse(value) do
+      {seconds, ""} when seconds >= 0 -> seconds
+      _ -> seconds_until(value)
+    end
+  end
+
+  defp seconds_until(http_date) do
+    with [_, day, month, year, time] <-
+           Regex.run(~r/^\w{3}, (\d{2}) (\w{3}) (\d{4}) (\d{2}:\d{2}:\d{2}) GMT$/, http_date),
+         index when is_integer(index) <- Enum.find_index(@months, &(&1 == month)),
+         month = index |> Kernel.+(1) |> Integer.to_string() |> String.pad_leading(2, "0"),
+         {:ok, datetime, 0} <- DateTime.from_iso8601("#{year}-#{month}-#{day}T#{time}Z") do
+      datetime |> DateTime.diff(DateTime.utc_now()) |> max(0)
+    else
+      _ -> nil
     end
   end
 end
