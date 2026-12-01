@@ -1,0 +1,90 @@
+defmodule Steinblick.Schedule do
+  @moduledoc """
+  Decides when a source may be polled, from its venue's hours of operation:
+  while it's open, in the margins of an hour before it opens and an hour after
+  it closes, and not otherwise.
+  """
+
+  alias Steinblick.Source
+
+  @margin_s 60 * 60
+
+  @typedoc """
+  Where `now` falls: open, in a margin (with the milliseconds until it ends),
+  or closed (with the milliseconds until the next margin begins).
+  """
+  @type status() :: :open | {:margin, non_neg_integer()} | {:closed, pos_integer()}
+
+  @doc """
+  Returns where `now` falls for a venue with `hours`, in `time_zone`.
+
+  It's open from opening time to closing time, and in a margin from an hour
+  before opening and until an hour after closing, all inclusive. With no hours
+  known (`nil`), or none listed (`%{}`), it's always open, so the source is
+  polled at any hour and its hours can be read again.
+  """
+  @spec status(Source.hours() | nil, String.t(), DateTime.t()) :: status()
+  def status(hours, _time_zone, _now) when hours == nil or map_size(hours) == 0, do: :open
+
+  def status(hours, time_zone, now) do
+    windows = windows(hours, time_zone, now)
+
+    cond do
+      Enum.any?(windows, fn w -> within?(now, w.open, w.close) end) ->
+        :open
+
+      window = Enum.find(windows, fn w -> within?(now, w.from, w.to) end) ->
+        margin_end = if before?(now, window.open), do: window.open, else: window.to
+        {:margin, DateTime.diff(margin_end, now, :millisecond)}
+
+      true ->
+        {:closed, windows |> next_from(now) |> DateTime.diff(now, :millisecond)}
+    end
+  end
+
+  # Yesterday's window can run past midnight into today, and since every
+  # listed weekday comes around within a week, so does the next window.
+  defp windows(hours, time_zone, now) do
+    today = now |> DateTime.shift_zone!(time_zone) |> DateTime.to_date()
+
+    for offset <- -1..7,
+        date = Date.add(today, offset),
+        {:ok, {open, close}} <- [Map.fetch(hours, Date.day_of_week(date))],
+        do: window(date, open, close, time_zone)
+  end
+
+  defp next_from(windows, now) do
+    windows
+    |> Enum.map(& &1.from)
+    |> Enum.filter(&before?(now, &1))
+    |> Enum.min(DateTime)
+  end
+
+  defp before?(a, b), do: DateTime.compare(a, b) == :lt
+
+  defp within?(now, from, to), do: not before?(now, from) and not before?(to, now)
+
+  # A closing time at or before the opening time is after midnight.
+  defp window(date, open, close, time_zone) do
+    close_date = if Time.compare(close, open) == :gt, do: date, else: Date.add(date, 1)
+    open_at = local(date, open, time_zone, :earliest)
+    close_at = local(close_date, close, time_zone, :latest)
+
+    %{
+      from: DateTime.add(open_at, -@margin_s),
+      open: open_at,
+      close: close_at,
+      to: DateTime.add(close_at, @margin_s)
+    }
+  end
+
+  # Local times that happen twice (clocks back) or never (clocks forward)
+  # resolve to whichever end keeps the venue open longest.
+  defp local(date, time, time_zone, prefer) do
+    case DateTime.new(date, time, time_zone) do
+      {:ok, datetime} -> datetime
+      {:ambiguous, first, second} -> if prefer == :earliest, do: first, else: second
+      {:gap, before, just_after} -> if prefer == :earliest, do: before, else: just_after
+    end
+  end
+end
