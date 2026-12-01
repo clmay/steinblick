@@ -374,7 +374,7 @@ defmodule Steinblick.Poller do
     do: DateTime.diff(now, fetched_at) < @robots_max_age_s
 
   defp allowed?(%__MODULE__{robots: robots, source: source}),
-    do: RobotsTxt.allowed?(robots, @agent, source.taplist_url())
+    do: Robots.allowed?(robots, @agent, source.taplist_url())
 
   # Stores the crawl delay, so every later claim (after a restart, say) holds
   # the slot as long as the site asks.
@@ -505,7 +505,7 @@ defmodule Steinblick.Poller do
   end
 
   defp allowance(source, robots) do
-    if RobotsTxt.allowed?(robots, @agent, source.taplist_url()),
+    if Robots.allowed?(robots, @agent, source.taplist_url()),
       do: "allowed",
       else: "disallowed"
   end
