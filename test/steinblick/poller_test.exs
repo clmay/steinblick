@@ -242,11 +242,13 @@ defmodule Steinblick.PollerTest do
     test "polls every 10 minutes in the hour before opening" do
       serve(page: "<p>pils</p>")
 
-      assert {600_000, _state} =
+      assert {wait_ms, _state} =
                Poller.poll(
                  robots_fetched(HoursTestSource, ~U[2026-11-30 11:00:00Z]),
                  ~U[2026-11-30 11:00:00Z]
                )
+
+      assert wait_ms in 599_000..600_000
 
       assert %Check{result: :changed} = last_check()
     end
@@ -254,21 +256,25 @@ defmodule Steinblick.PollerTest do
     test "comes back at opening time, not after it" do
       serve(page: "<p>pils</p>")
 
-      assert {300_000, _state} =
+      assert {wait_ms, _state} =
                Poller.poll(
                  robots_fetched(HoursTestSource, ~U[2026-11-30 11:55:00Z]),
                  ~U[2026-11-30 11:55:00Z]
                )
+
+      assert wait_ms in 299_000..300_000
     end
 
     test "polls every 10 minutes in the hour after closing" do
       serve(page: "<p>pils</p>")
 
-      assert {600_000, _state} =
+      assert {wait_ms, _state} =
                Poller.poll(
                  robots_fetched(HoursTestSource, ~U[2026-11-30 22:30:00Z]),
                  ~U[2026-11-30 22:30:00Z]
                )
+
+      assert wait_ms in 599_000..600_000
     end
 
     test "never polls sooner than every minute, even as a margin ends" do
@@ -289,6 +295,34 @@ defmodule Steinblick.PollerTest do
                  robots_fetched(HoursTestSource, ~U[2026-11-30 11:55:00Z]),
                  ~U[2026-11-30 11:55:00Z]
                )
+    end
+
+    test "keeps to the 10-minute marks, however far past one it polls" do
+      serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 11:03:20Z]
+
+      assert {wait_ms, _state} = Poller.poll(robots_fetched(HoursTestSource, now), now)
+      assert wait_ms in 399_000..400_000
+    end
+
+    test "waits the crawl delay when the next mark is closer than that" do
+      serve(page: "<p>pils</p>")
+      now = ~U[2026-11-30 11:09:30Z]
+
+      assert {60_000, _state} = Poller.poll(robots_fetched(HoursTestSource, now), now)
+    end
+
+    test "after waiting as long as the server asks, goes back to the marks" do
+      serve(page: {503, "900"})
+      state = robots_fetched(HoursTestSource, ~U[2026-11-30 11:10:00Z])
+
+      assert {900_000, state} = Poller.poll(state, ~U[2026-11-30 11:10:00Z])
+
+      free_slot()
+      serve(page: "<p>pils</p>")
+
+      assert {wait_ms, _state} = Poller.poll(state, ~U[2026-11-30 11:25:00Z])
+      assert wait_ms in 299_000..300_000
     end
 
     test "fetches the page the crawl delay after robots.txt, even in a margin" do
