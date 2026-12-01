@@ -5,7 +5,7 @@ defmodule Steinblick.Sources.BierStein do
 
   @behaviour Steinblick.Source
 
-  @url "https://thebierstein.com/draft-bottles/"
+  @taplist_url "https://thebierstein.com/draft-bottles/"
 
   @impl true
   def id, do: "bier_stein"
@@ -33,8 +33,8 @@ defmodule Steinblick.Sources.BierStein do
   Returns the public address of the tap page.
   """
   @impl true
-  @spec url() :: String.t()
-  def url, do: @url
+  @spec taplist_url() :: String.t()
+  def taplist_url, do: @taplist_url
 
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(text), do: text

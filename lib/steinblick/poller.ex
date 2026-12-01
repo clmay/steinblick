@@ -80,7 +80,7 @@ defmodule Steinblick.Poller do
   """
   @spec poll(t()) :: {pos_integer(), t()}
   def poll(%__MODULE__{source: source} = state) do
-    host = URI.parse(source.url()).host
+    host = URI.parse(source.taplist_url()).host
 
     case RateLimit.claim(host, claim_delay(state)) do
       :ok ->
@@ -150,7 +150,7 @@ defmodule Steinblick.Poller do
   # Stores the crawl delay before the page is fetched, so even if this poll
   # crashes, the next one (after a restart, say) waits as long as the site asks.
   defp remember_delay(source, robots) do
-    host = URI.parse(source.url()).host
+    host = URI.parse(source.taplist_url()).host
 
     with {:error, exception} <- RateLimit.set_delay(host, delay(robots)) do
       Logger.warning("Can't record #{host}'s crawl delay: " <> Exception.message(exception))
@@ -172,7 +172,7 @@ defmodule Steinblick.Poller do
   end
 
   defp poll_page(%__MODULE__{robots: robots, source: source}) do
-    url = source.url()
+    url = source.taplist_url()
 
     if RobotsTxt.allowed?(robots, @agent, url) do
       case HTTP.get(url) do
@@ -211,7 +211,7 @@ defmodule Steinblick.Poller do
     if fresh?(state) do
       {:ok, state}
     else
-      with {:ok, robots} <- Robots.fetch(state.source.url()) do
+      with {:ok, robots} <- Robots.fetch(state.source.taplist_url()) do
         remember_delay(state.source, robots)
         {:ok, %{state | robots: robots, robots_fetched_at: now()}}
       end
