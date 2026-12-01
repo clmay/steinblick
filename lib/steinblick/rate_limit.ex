@@ -39,6 +39,29 @@ defmodule Steinblick.RateLimit do
     exception -> {:error, exception}
   end
 
+  @doc """
+  Holds the next request to `host` back until at least `delay_ms`
+  milliseconds from now, such as when the site asks us to wait with
+  `Retry-After`. Never brings the next request forward.
+
+  Returns `{:error, exception}` if the database fails.
+  """
+  @spec defer(String.t(), non_neg_integer()) :: :ok | {:error, Exception.t()}
+  def defer(host, delay_ms) do
+    next_at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+
+    {_count, _rows} =
+      Repo.insert_all(Slot, [%{host: host, next_at: next_at}],
+        conflict_target: :host,
+        on_conflict:
+          from(s in Slot, where: s.next_at < ^next_at, update: [set: [next_at: ^next_at]])
+      )
+
+    :ok
+  rescue
+    exception -> {:error, exception}
+  end
+
   defp wait_ms(host, now) do
     Slot
     |> where(host: ^host)
