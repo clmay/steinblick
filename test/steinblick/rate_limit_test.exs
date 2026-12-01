@@ -34,4 +34,34 @@ defmodule Steinblick.RateLimitTest do
       assert {:error, %Exqlite.Error{}} = RateLimit.claim("example.com", 60_000)
     end
   end
+
+  describe "defer/2" do
+    test "holds a site's next request back for longer" do
+      :ok = RateLimit.claim("example.com", 60_000)
+
+      assert RateLimit.defer("example.com", 300_000) == :ok
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "never brings a site's next request forward" do
+      :ok = RateLimit.claim("example.com", 300_000)
+
+      assert RateLimit.defer("example.com", 60_000) == :ok
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "holds back a site that has never been claimed" do
+      assert RateLimit.defer("example.com", 300_000) == :ok
+      assert {:wait, wait_ms} = RateLimit.claim("example.com", 60_000)
+      assert wait_ms in 299_000..300_000
+    end
+
+    test "returns the error when the database fails" do
+      Repo.query!("DROP TABLE request_slots")
+
+      assert {:error, %Exqlite.Error{}} = RateLimit.defer("example.com", 300_000)
+    end
+  end
 end
