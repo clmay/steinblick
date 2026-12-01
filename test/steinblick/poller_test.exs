@@ -2,12 +2,13 @@ defmodule Steinblick.PollerTest do
   use Steinblick.DataCase
 
   alias Steinblick.Archive.Check
-  alias Steinblick.{HTTP, Poller, RateLimit, TestSource}
+  alias Steinblick.{HoursOfOperation, HoursTestSource, HTTP, Poller, RateLimit, TestSource}
   alias Steinblick.RateLimit.Slot
 
   import ExUnit.CaptureLog
 
   @day_ms 24 * 60 * 60 * 1000
+  @hour_ms 60 * 60 * 1000
 
   describe "delay/1" do
     test "is 60 seconds when the file sets no delay" do
@@ -190,6 +191,75 @@ defmodule Steinblick.PollerTest do
     end
   end
 
+  describe "poll/2 and hours of operation" do
+    # Monday 30 November 2026: open 12:00–22:00 UTC, margins 11:00–12:00 and 22:00–23:00.
+    setup do
+      :ok = HoursOfOperation.record("hours_test", %{1 => {~T[12:00:00], ~T[22:00:00]}})
+    end
+
+    test "makes no request, and records nothing, while the venue is closed" do
+      serve(robots: :forbidden, page: :forbidden)
+
+      assert {wait_ms, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
+
+      assert wait_ms == 8 * @hour_ms
+      assert Repo.aggregate(Check, :count) == 0
+      assert RateLimit.claim("example.com", 0) == :ok
+    end
+
+    test "polls every minute while the venue is open" do
+      serve(page: "<p>pils</p>")
+
+      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 15:00:00Z])
+      assert %Check{result: :changed, source: "hours_test"} = last_check()
+    end
+
+    test "polls every 10 minutes in the hour before opening" do
+      serve(page: "<p>pils</p>")
+
+      assert {600_000, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:00:00Z])
+
+      assert %Check{result: :changed} = last_check()
+    end
+
+    test "comes back at opening time, not after it" do
+      serve(page: "<p>pils</p>")
+
+      assert {300_000, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:55:00Z])
+    end
+
+    test "polls every 10 minutes in the hour after closing" do
+      serve(page: "<p>pils</p>")
+
+      assert {600_000, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 22:30:00Z])
+    end
+
+    test "never polls sooner than every minute, even as a margin ends" do
+      serve(page: "<p>pils</p>")
+
+      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 23:00:00Z])
+    end
+
+    test "never polls sooner than the crawl delay, even in a margin" do
+      serve(robots: "User-agent: *\nCrawl-delay: 900\n", page: "<p>pils</p>")
+
+      assert {900_000, _state} =
+               Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 11:55:00Z])
+    end
+
+    test "polls at any hour until the venue's hours are known" do
+      Repo.delete_all(HoursOfOperation.Listing)
+      serve(page: "<p>pils</p>")
+
+      assert {60_000, _state} = Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
+      assert %Check{result: :changed} = last_check()
+    end
+  end
+
   describe "poll/1 logging" do
     # Tests log warnings and up; let the poller's info through, just here.
     setup do
@@ -211,6 +281,17 @@ defmodule Steinblick.PollerTest do
       log = capture_log(fn -> Poller.poll(Poller.new(TestSource)) end)
 
       assert log =~ "Polled test: error {:status, 503, 300}, next poll in 300s"
+    end
+
+    test "logs that the venue is closed, and when it'll poll next" do
+      :ok = HoursOfOperation.record("hours_test", %{1 => {~T[12:00:00], ~T[22:00:00]}})
+
+      log =
+        capture_log(fn ->
+          Poller.poll(Poller.new(HoursTestSource), ~U[2026-11-30 03:00:00Z])
+        end)
+
+      assert log =~ "Not polling hours_test: closed, next poll in 28800s"
     end
   end
 
