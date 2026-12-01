@@ -12,20 +12,29 @@ defmodule Steinblick.HTTP do
   @doc """
   Fetches `url` once, without retrying, and returns the response body.
 
+  Follows no redirect unless `:redirects` says how many to follow in a row
+  (`0` by default); one more than that gives `{:error,
+  %Req.TooManyRedirectsError{}}`, and a redirect not followed is a response
+  other than 200.
+
   Returns `{:error, {:status, status, retry_after}}` for any response other
   than 200, where `retry_after` is how many seconds the server's
   `Retry-After` header asks us to wait (`nil` if it sent none we can read),
   and `{:error, exception}` when no response arrives.
   """
-  @spec get(String.t()) ::
+  @spec get(String.t(), redirects: non_neg_integer()) ::
           {:ok, String.t()}
           | {:error, {:status, pos_integer(), non_neg_integer() | nil} | Exception.t()}
-  def get(url) do
+  def get(url, opts \\ []) do
+    redirects = Keyword.get(opts, :redirects, 0)
+
     req_options =
       :steinblick
       |> Application.get_env(__MODULE__, [])
       |> Keyword.get(:req_options, [])
       |> Keyword.put(:retry, false)
+      |> Keyword.put(:redirect, redirects > 0)
+      |> Keyword.put(:max_redirects, redirects)
       |> Keyword.put(:user_agent, user_agent(@label))
 
     case Req.get(url, req_options) do

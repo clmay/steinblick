@@ -31,6 +31,39 @@ defmodule Steinblick.RobotsTest do
       assert RobotsTxt.allowed?(robots, "steinblick", @url)
     end
 
+    test "follows a redirect to the file, even to another site, and applies it to the page's site" do
+      Req.Test.stub(HTTP, fn
+        %{host: "example.com", request_path: "/robots.txt"} = conn ->
+          redirect(conn, "https://cdn.example.net/robots.txt")
+
+        %{host: "cdn.example.net", request_path: "/robots.txt"} = conn ->
+          Plug.Conn.send_resp(conn, 200, "User-agent: *\nDisallow: /taps/\n")
+      end)
+
+      assert {:ok, robots} = Robots.fetch(@url)
+      refute RobotsTxt.allowed?(robots, "steinblick", @url)
+    end
+
+    test "follows five redirects in a row" do
+      Req.Test.stub(HTTP, fn conn ->
+        case conn.request_path do
+          "/robots.txt" -> redirect(conn, "/hop1")
+          "/hop5" -> Plug.Conn.send_resp(conn, 200, "User-agent: *\nDisallow: /taps/\n")
+          "/hop" <> n -> redirect(conn, "/hop#{String.to_integer(n) + 1}")
+        end
+      end)
+
+      assert {:ok, robots} = Robots.fetch(@url)
+      refute RobotsTxt.allowed?(robots, "steinblick", @url)
+    end
+
+    test "allows everything after more than five redirects (RFC 9309: unavailable)" do
+      Req.Test.stub(HTTP, &redirect(&1, "/robots.txt"))
+
+      assert {:ok, robots} = Robots.fetch(@url)
+      assert RobotsTxt.allowed?(robots, "steinblick", @url)
+    end
+
     test "returns the error when the server fails, so nothing is assumed allowed" do
       Req.Test.stub(HTTP, &Plug.Conn.send_resp(&1, 503, "Service Unavailable"))
 
@@ -42,5 +75,11 @@ defmodule Steinblick.RobotsTest do
 
       assert Robots.fetch(@url) == {:error, %Req.TransportError{reason: :timeout}}
     end
+  end
+
+  defp redirect(conn, location) do
+    conn
+    |> Plug.Conn.put_resp_header("location", location)
+    |> Plug.Conn.send_resp(301, "")
   end
 end
