@@ -1,0 +1,41 @@
+name: Deploy
+
+# Deploys a release to Fly.io when it's published on GitHub, or a tag when
+# asked to by hand (Actions → Deploy → Run workflow), and at no other time:
+# merging to main, pushing a tag or drafting a release deploys nothing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to deploy, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One deploy at a time; a second waits for the first rather than cancel it.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    # Approval rules, if any, are set on this environment in the repository's
+    # settings.
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: flyctl
+
+      - run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

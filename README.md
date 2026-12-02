@@ -72,6 +72,22 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
 checked by [Cocogitto](https://docs.cocogitto.io/). Run `cog install-hook` once
 after cloning.
 
+## Releases
+
+Steinblick runs on [Fly.io](https://fly.io/) as a single machine (see
+`fly.toml`), with its SQLite database on a volume. Merging to `main` deploys
+nothing. Publishing a GitHub release does: the
+[Deploy workflow](.github/workflows/deploy.yml) deploys the release's tag,
+using a Fly deploy token stored as the repository secret `FLY_API_TOKEN`. The
+same workflow can deploy any tag by hand, to redeploy an earlier release:
+
+    gh workflow run deploy.yml -f tag=v0.1.0
+
+To release, add the new version's section to `CHANGELOG.md` and bump the
+version in `mix.exs` in a pull request. Once it's merged, tag `main` with the
+version and publish a release for that tag. Migrations run when the app
+starts.
+
 ## License
 
 Copyright © 2026 Chase May
