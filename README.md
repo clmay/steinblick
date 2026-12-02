@@ -86,8 +86,13 @@ Fly deploy token stored as the repository secret `FLY_API_TOKEN`:
 To release, add the new version's section to `CHANGELOG.md` and bump the
 version in `mix.exs` in a pull request. Once it's merged, tag `main` with the
 version and publish a release for that tag, then deploy the tag when it suits,
-outside the poller's checks if you can. Running the workflow with an earlier
-tag rolls back. Migrations run when the app starts.
+outside the poller's checks if you can. Migrations run when the app starts.
+
+Each deploy's image is named after its release, so `fly releases -a steinblick
+--image` shows which one is running. To roll back, redeploy an earlier
+release's image as it was built, rather than building its tag again:
+
+    fly deploy -a steinblick --image registry.fly.io/steinblick:v0.2.0
 
 ## License
 
