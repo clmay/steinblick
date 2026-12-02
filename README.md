@@ -75,18 +75,19 @@ after cloning.
 ## Releases
 
 Steinblick runs on [Fly.io](https://fly.io/) as a single machine (see
-`fly.toml`), with its SQLite database on a volume. Merging to `main` deploys
-nothing. Publishing a GitHub release does: the
-[Deploy workflow](.github/workflows/deploy.yml) deploys the release's tag,
-using a Fly deploy token stored as the repository secret `FLY_API_TOKEN`. The
-same workflow can deploy any tag by hand, to redeploy an earlier release:
+`fly.toml`), with its SQLite database on a volume. Deploys only happen by hand,
+so they never interrupt the poller unexpectedly: merging to `main`, pushing a
+tag or publishing a release deploys nothing. The
+[Deploy workflow](.github/workflows/deploy.yml) deploys a tag when run, using a
+Fly deploy token stored as the repository secret `FLY_API_TOKEN`:
 
-    gh workflow run deploy.yml -f tag=v0.1.0
+    gh workflow run deploy.yml -f tag=v0.2.0
 
 To release, add the new version's section to `CHANGELOG.md` and bump the
 version in `mix.exs` in a pull request. Once it's merged, tag `main` with the
-version and publish a release for that tag. Migrations run when the app
-starts.
+version and publish a release for that tag, then deploy the tag when it suits,
+outside the poller's checks if you can. Running the workflow with an earlier
+tag rolls back. Migrations run when the app starts.
 
 ## License
 
