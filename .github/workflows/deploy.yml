@@ -35,6 +35,15 @@ jobs:
         with:
           install_args: flyctl
 
-      - run: flyctl deploy --remote-only
+      # Names the image after the release, so Fly's releases show which one is
+      # running, and adds the standard OCI labels linking it to the commit it
+      # was built from: the tag's, checked out above (github.sha would be
+      # main's, since a manual run starts from main).
+      - run: >-
+          flyctl deploy --remote-only
+          --image-label "${{ inputs.tag }}"
+          --label "org.opencontainers.image.version=${{ inputs.tag }}"
+          --label "org.opencontainers.image.revision=$(git rev-parse HEAD)"
+          --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
