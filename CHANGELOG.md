@@ -1,3 +1,47 @@
+## v0.2.0 - 2026-12-02
+
+#### Features
+
+- (**poller**) log changed values as old → new - (a49dff4) - Chase May
+- (**poller**) follow the tap list's redirects, reading another site's robots.txt first - (c3c6f43) - Chase May
+- (**robots**) parse no more than 500 KiB of robots.txt - (dda8fef) - Chase May
+- (**schedule**) give each check's time, and the part of the venue's day - (dec8555) - Chase May
+
+#### Bug Fixes
+
+- (**http**) count any 2xx response as a success - (0461767) - Chase May
+- (**http**) follow redirects only for robots.txt, up to five as RFC 9309 says - (bed64e4) - Chase May
+- (**poller**) wait for the next margin when the venue will be closed by the next poll - (ce01c87) - Chase May
+- (**robots**) match URLs against robots.txt as RFC 9309 says - (cc40ee9) - Chase May
+- (**robots**) wait on a robots.txt that answers 429, instead of taking it as no file - (43291b0) - Chase May
+
+#### Documentation
+
+- (**changelog**) add the changelog for v0.1.0 - (6be93d7) - Chase May
+
+#### Build system
+
+- (**cog**) tag versions with a v prefix - (533a865) - Chase May
+- (**deps**) bump daisyui from v5.5.20 to v5.8.3 - (9b73a2f) - dependabot[bot]
+- (**deps**) bump phoenix_live_dashboard from 0.8.7 to 0.9.1 - (03707fc) - dependabot[bot]
+- (**deps**) bump dns_cluster from 0.2.0 to 0.3.1 - (09c7142) - dependabot[bot]
+
+#### Continuous Integration
+
+- (**deploy**) name each image after its release, with OCI labels - (6370f83) - Chase May
+- (**deploy**) deploy only when run by hand - (ddab791) - Chase May
+- (**deploy**) deploy to Fly.io when a release is published, or a tag on request - (ac688e9) - Chase May
+
+#### Refactoring
+
+- (**poller**) check at scheduled times, and count the rate limit from each request's start - (0475c8a) - Chase May
+
+#### Style
+
+- (**readme**) line up wrapped task list items - (840ff91) - Chase May
+
+---
+
 ## v0.1.0 - 2026-12-01
 
 #### Features
