@@ -1,3 +1,5 @@
+tag_prefix = "v"
+
 [git_hooks.commit-msg]
 script = """#!/bin/sh
 set -e
