@@ -39,10 +39,10 @@ If you'd like it to slow down or stop, please
 ## Status
 
 - [x] Reading The Bier Stein's tap list page: tap number, brewery, beer, origin,
-  style, ABV, fill percentage, and prices by size
+      style, ABV, fill percentage, and prices by size
 - [x] Fetching that page, with the user agent above
 - [x] Saving each check to the database, with a snapshot of the page and its
-  taps whenever the taps change
+      taps whenever the taps change
 - [x] Reading and following each site's `robots.txt`
 - [x] Polling on a schedule
 - [x] Polling only around each venue's hours of operation
